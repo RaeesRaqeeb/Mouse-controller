@@ -185,6 +185,7 @@ class OSController:
         self.scroll_backend = "none"
         self._ydotool = False
         self._ydotool_pos: Optional[Tuple[int, int]] = None
+        self._ydotool_homed = False
         self._ydotoold_proc = None
         try:
             prepare_linux_display()
@@ -261,16 +262,29 @@ class OSController:
     def _ydotool_run(self, args: List[str]) -> None:
         subprocess.run(["ydotool", *args], check=True, timeout=1.5, capture_output=True)
 
+    def _ydotool_rel(self, dx: int, dy: int) -> None:
+        step = 300
+        while dx or dy:
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
+            self._ydotool_run(["mousemove", "--delay", "0", "--", str(sx), str(sy)])
+            dx -= sx
+            dy -= sy
+
     def _move_pointer(self, x: int, y: int) -> None:
+        x, y = int(x), int(y)
         if self._ydotool:
-            if self._ydotool_pos is None:
-                self._ydotool_run(["mousemove", "--delay", "0", "--", "-20000", "-20000"])
+            # ydotool is relative-only. A single huge "-20000,-20000" home races
+            # the daemon and leaves the compositor cursor pinned at 0,0.
+            if not self._ydotool_homed:
+                for _ in range(6):
+                    self._ydotool_run(["mousemove", "--delay", "0", "--", "-2000", "-2000"])
+                time.sleep(0.05)
                 self._ydotool_pos = (0, 0)
-            dx = int(x) - self._ydotool_pos[0]
-            dy = int(y) - self._ydotool_pos[1]
-            if dx or dy:
-                self._ydotool_run(["mousemove", "--delay", "0", "--", str(dx), str(dy)])
-                self._ydotool_pos = (int(x), int(y))
+                self._ydotool_homed = True
+            assert self._ydotool_pos is not None
+            self._ydotool_rel(x - self._ydotool_pos[0], y - self._ydotool_pos[1])
+            self._ydotool_pos = (x, y)
             return
         self._pg.moveTo(x, y)
 
@@ -436,12 +450,17 @@ class FloatingHUD:
         right = int(self.screen_size[0]) - 16
         top = 48
         try:
+            if self.proc is not None:
+                try:
+                    self.stop()
+                except Exception:
+                    pass
             log = open(APP_DIR / "hud.log", "ab")
             self.proc = subprocess.Popen(
                 [sys.executable, str(script), str(right), str(top)],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
             )
-        except Exception as exc:
+        except (BrokenPipeError, OSError, Exception) as exc:
             self.proc = None
             self.error = f"{type(exc).__name__}: {exc}"
             return
