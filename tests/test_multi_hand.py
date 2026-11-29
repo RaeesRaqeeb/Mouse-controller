@@ -1,7 +1,12 @@
 # tests/test_multi_hand.py
 import numpy as np
 
-from multi_hand import HandObservation, RoleAssigner
+from multi_hand import HandObservation, RoleAssigner, selfie_hand_label
+
+
+def test_selfie_hand_label_swaps_mediapipe_left_and_right():
+    assert selfie_hand_label("left") == "right"
+    assert selfie_hand_label("right") == "left"
 
 
 def _hand(label: str, score: float, center_x: float, center_y: float) -> HandObservation:

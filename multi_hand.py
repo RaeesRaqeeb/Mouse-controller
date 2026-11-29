@@ -29,6 +29,16 @@ def _near(a: HandObservation, b: HandObservation, max_px: float) -> bool:
     return float(np.linalg.norm(_centroid(a) - _centroid(b))) <= max_px
 
 
+def selfie_hand_label(label: str) -> Literal["left", "right"]:
+    """Invert MediaPipe handedness for a horizontally mirrored (selfie) frame.
+
+    The model reports camera-native Left/Right. After ``cv2.flip(..., 1)`` a
+    physical left hand looks like a right hand in image space, so the raw
+    label is wrong for user-facing roles.
+    """
+    return "right" if label == "left" else "left"
+
+
 def _relabel(obs: HandObservation, label: Literal["left", "right"]) -> HandObservation:
     return HandObservation(
         label=label,

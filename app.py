@@ -49,7 +49,7 @@ from gestures import (
     GestureOutput,
 )
 from linux_system_router import LinuxSystemRouter
-from multi_hand import HandObservation, RoleAssigner
+from multi_hand import HandObservation, RoleAssigner, selfie_hand_label
 from two_hand_gestures import TwoHandGestureEngine
 from voice_commands import VoiceCommandListener
 
@@ -486,9 +486,10 @@ class HandTracker:
         for handedness, hand_landmarks in pairs:
             norm = np.array([[p.x, p.y, p.z] for p in hand_landmarks], dtype=np.float64)
             px = norm[:, :2] * np.array([width, height], dtype=np.float64)
-            label = handedness[0].category_name.lower()
-            if label not in ("left", "right"):
+            raw = handedness[0].category_name.lower()
+            if raw not in ("left", "right"):
                 continue
+            label = selfie_hand_label(raw)
             score = float(handedness[0].score)
             observations.append(
                 HandObservation(label=label, score=score, landmarks_norm=norm, landmarks_px=px)
@@ -645,11 +646,29 @@ def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool) 
     _text(frame, f"FPS: {fps:5.1f}", (w - 140, 28), 0.62, (255, 255, 255), 2)
 
 
-def render_frame(frame: np.ndarray, out: GestureOutput, lm_px: Optional[np.ndarray], fps: float, os_live: bool) -> np.ndarray:
+def render_frame(
+    frame: np.ndarray,
+    out: GestureOutput,
+    lm_px: Optional[np.ndarray],
+    fps: float,
+    os_live: bool,
+    assigned=None,
+) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
     draw_roi(frame, out.roi_px, out_of_box)
-    if lm_px is not None:
+    drawn = False
+    if assigned is not None:
+        for tag, hand in (("L", assigned.left), ("R", assigned.right)):
+            if hand is None:
+                continue
+            fingers = out.features.fingers if (out.features is not None and tag == "R") else None
+            draw_skeleton(frame, hand.landmarks_px, fingers)
+            wx, wy = int(hand.landmarks_px[0, 0]), int(hand.landmarks_px[0, 1])
+            _text(frame, tag, (wx + 8, wy - 8), 0.7, MAGENTA, 2)
+            drawn = True
+    if not drawn and lm_px is not None:
         draw_skeleton(frame, lm_px, out.features.fingers if out.features else None)
+    if lm_px is not None:
         draw_cursor_indicator(frame, out)
     draw_top_bar(frame, out.state, fps, os_live)
     if out_of_box:
@@ -1051,7 +1070,7 @@ def main() -> None:
                 fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
             st.session_state["fps"] = fps
 
-            view = render_frame(frame, out, lm_px, fps, os_ctl.live)
+            view = render_frame(frame, out, lm_px, fps, os_ctl.live, assigned=assigned)
             ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok_enc:
                 show_image(frame_ph, jpeg.tobytes())
@@ -1079,8 +1098,13 @@ def main() -> None:
                     status_ph.caption("Hand is outside the Active Trackpad box — cursor frozen until you come back.")
                 else:
                     poses = frame_out.debug_state
+                    roles = []
+                    if assigned.left is not None:
+                        roles.append("left")
+                    if assigned.right is not None:
+                        roles.append("right")
                     status_ph.caption(
-                        f"Pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
+                        f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
                     )
             frame_i += 1
     finally:
