@@ -402,6 +402,15 @@ def test_roi_mapping_corners():
     assert e.map_to_screen(0, 0, *FRAME) == (0.0, 0.0)  # clamped
 
 
+def test_roi_sits_bottom_center():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.32, roi_placement="bottom"))
+    x0, y0, x1, y1 = e.roi(1280, 720)
+    assert x0 > 0 and x1 < 1280
+    assert (x0 + x1) / 2 == pytest.approx(640, abs=2)
+    assert y0 > 720 * 0.3
+    assert y1 > 720 * 0.9
+
+
 # --------------------------------------------------------------------------- #
 # Leaving the Active Trackpad box
 # --------------------------------------------------------------------------- #

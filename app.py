@@ -1224,7 +1224,8 @@ def main() -> None:
                 st.write("No log yet — restart the app after this update.")
 
         st.markdown("### Tuning")
-        margin = st.slider("Active Trackpad Margin (%)", 10, 35, 22, 1)
+        margin = st.slider("Active Trackpad Margin (%)", 10, 45, 32, 1)
+        st.caption("Higher margin = smaller bottom-center trackpad = less hand travel.")
         min_cutoff = st.slider("1€ Min Cutoff (Jitter Suppression)", 0.1, 3.0, 0.8, 0.05)
         beta = st.slider("1€ Beta (High-Speed Responsiveness)", 0.0, 0.10, 0.020, 0.001, format="%.3f")
         pinch_thr = st.slider("Normalized Pinch Threshold", 0.15, 0.45, 0.26, 0.01)
@@ -1256,6 +1257,7 @@ def main() -> None:
     gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
+        roi_placement="bottom",
         min_cutoff=float(min_cutoff),
         beta=float(beta),
         pinch_threshold=float(pinch_thr),
@@ -1263,6 +1265,7 @@ def main() -> None:
     )
     gesture_engine.update_config(
         roi_margin=margin / 100.0,
+        roi_placement="bottom",
         min_cutoff=float(min_cutoff),
         beta=float(beta),
         pinch_threshold=float(pinch_thr),

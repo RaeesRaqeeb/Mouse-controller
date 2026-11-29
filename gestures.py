@@ -139,7 +139,9 @@ class GestureConfig:
     scroll_sensitivity: float = 18.0   # lines / s at one palm-length past the deadzone (x2)
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored
     scroll_anchor_hold: float = 0.35   # s a broken peace sign keeps its scroll anchor
-    roi_margin: float = 0.22           # fraction of frame trimmed on each side
+    roi_margin: float = 0.22           # fraction of frame trimmed left/right (larger = less hand travel)
+    roi_bottom_pad: float = 0.05       # unused unless roi_placement is bottom
+    roi_placement: str = "center"      # "center" or "bottom"
     box_tolerance: float = 0.06        # fraction of frame outside the box still tracked (edge pinning)
     frame_edge_margin: float = 0.01    # landmarks closer than this to the frame edge = hand cut off
     out_of_box_drag_release: float = 0.5  # s outside the box before an active drag is dropped
@@ -344,7 +346,18 @@ class GestureEngine:
 
     def roi(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
         m = self.config.roi_margin
-        return (int(frame_w * m), int(frame_h * m), int(frame_w * (1 - m)), int(frame_h * (1 - m)))
+        x0 = int(frame_w * m)
+        x1 = int(frame_w * (1.0 - m))
+        if self.config.roi_placement != "bottom":
+            return (x0, int(frame_h * m), x1, int(frame_h * (1.0 - m)))
+        box_h = max(int(frame_h * (1.0 - 2.0 * m)), 1)
+        pad = int(frame_h * self.config.roi_bottom_pad)
+        y1 = frame_h - pad
+        y0 = y1 - box_h
+        if y0 < 0:
+            y0 = 0
+            y1 = min(frame_h, box_h)
+        return (x0, y0, x1, y1)
 
     def map_to_screen(self, x: float, y: float, frame_w: int, frame_h: int) -> Tuple[float, float]:
         """Map a frame pixel inside the ROI onto absolute screen coordinates (clamped)."""
