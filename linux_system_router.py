@@ -16,13 +16,9 @@ class LinuxSystemRouter:
         )
         if isinstance(raw, bytes):
             raw = raw.decode()
-        tokens = raw.replace("/", " ").split()
-        for token in tokens:
+        for token in raw.replace("/", " ").split():
             if token.endswith("%") and token[:-1].isdigit():
                 return int(token[:-1])
-        for token in tokens:
-            if token.isdigit():
-                return int(token)
         raise RuntimeError(f"Could not parse volume percent from: {raw!r}")
 
     def execute(self, actions: list[SystemAction]) -> None:

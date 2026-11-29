@@ -14,7 +14,7 @@ def test_launcher_toggle_uses_super_key(mock_run):
 @patch("linux_system_router.subprocess.run")
 @patch("linux_system_router.subprocess.check_output")
 def test_set_volume_and_rollback(mock_output, mock_run):
-    mock_output.return_value = b"35\n"
+    mock_output.return_value = b"35%\n"
     router = LinuxSystemRouter()
     baseline = router.current_volume_percent()
     assert baseline == 35
