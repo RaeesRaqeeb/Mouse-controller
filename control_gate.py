@@ -46,7 +46,7 @@ class ControlGate:
             self.state.pointer_owner = "right"
         for action in inbound:
             if action.type == SystemActionType.LOCK_ALL_CONTROLS:
-                self.state.controls_locked = True
+                self.state.controls_locked = not self.state.controls_locked
             elif action.type == SystemActionType.TOGGLE_VOLUME_UNLOCK:
                 self.state.volume_unlocked = not self.state.volume_unlocked
                 if not self.state.volume_unlocked:

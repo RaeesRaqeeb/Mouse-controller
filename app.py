@@ -201,6 +201,7 @@ class OSController:
         self._uinput = None
         self._e = None
         self._move_count = 0
+        self._last_skip_log = 0.0
         self.recent_actions: deque[str] = deque(maxlen=8)
         try:
             prepare_linux_display()
@@ -333,10 +334,25 @@ class OSController:
         y = max(0, min(h - 1, y))
         self._move_count += 1
         if self._uinput is not None:
-            e = self._e
-            self._uinput.write(e.EV_ABS, e.ABS_X, x)
-            self._uinput.write(e.EV_ABS, e.ABS_Y, y)
-            self._uinput.syn()
+            try:
+                e = self._e
+                self._uinput.write(e.EV_ABS, e.ABS_X, x)
+                self._uinput.write(e.EV_ABS, e.ABS_Y, y)
+                self._uinput.syn()
+            except Exception as exc:
+                os_log(f"uinput write failed: {exc}; reopening")
+                try:
+                    self._uinput.close()
+                except Exception:
+                    pass
+                self._uinput = None
+                if self._ensure_uinput():
+                    e = self._e
+                    self._uinput.write(e.EV_ABS, e.ABS_X, x)
+                    self._uinput.write(e.EV_ABS, e.ABS_Y, y)
+                    self._uinput.syn()
+                else:
+                    raise
             if self._move_count <= 5 or self._move_count % 30 == 0:
                 os_log(f"uinput abs move #{self._move_count} -> ({x},{y})")
             return
@@ -1338,6 +1354,18 @@ def main() -> None:
             )
             mouse_actions, system_actions, gate_state = gate.route(frame_out)
             os_ctl.execute(mouse_actions)
+            if not mouse_actions:
+                now_m = time.monotonic()
+                if now_m - os_ctl._last_skip_log > 2.0:
+                    os_ctl._last_skip_log = now_m
+                    why = frame_out.debug_state.get("right_pose", "-")
+                    if assigned.right is None:
+                        why = "no-right-hand"
+                    elif gate_state.controls_locked:
+                        why = "controls-locked"
+                    elif not gate_state.armed:
+                        why = "disarmed"
+                    os_ctl._note(f"no MOVE ({why})")
             try:
                 system_router.adopt_volume_baseline(gate_state.volume_baseline)
                 system_router.execute(system_actions)

@@ -176,6 +176,13 @@ def test_left_volume_set_emits_set_volume_with_value():
     assert out.system_actions[0].value is not None
 
 
+def test_right_idle_pose_still_moves_cursor():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    engine._debug_force_right_pose("idle")
+    out = engine.process(AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]), 0.0, frame_size=FRAME)
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+
+
 def test_right_open_hand_moves_cursor():
     engine = TwoHandGestureEngine(screen_size=SCREEN)
     out = engine.process(AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]), 0.0, frame_size=FRAME)

@@ -136,6 +136,20 @@ def test_controls_locked_drops_system_actions():
     assert system == []
 
 
+def test_second_shaka_unlocks_controls():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    lock = TwoHandFrameOutput(
+        mouse_actions=[],
+        system_actions=[SystemAction(SystemActionType.LOCK_ALL_CONTROLS)],
+        pointer_owner="right",
+        debug_state={},
+    )
+    gate.route(lock)
+    _, _, state = gate.route(lock)
+    assert state.controls_locked is False
+
+
 def test_volume_unlock_cancel_emits_rollback():
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)

@@ -356,7 +356,7 @@ class TwoHandGestureEngine:
                 mouse.append(Action(ActionType.MOUSE_UP, *cursor))
                 self._dragging = False
                 self._pinch_entry = False
-            if pose in ("open", "volume_set") or not use_right_poses:
+            if pose != "fist":
                 mouse.append(Action(ActionType.MOVE, *cursor))
             self._scroll_anchor = None
 
