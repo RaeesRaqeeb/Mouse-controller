@@ -1006,7 +1006,7 @@ CSS = """
 GESTURE_GUIDE = """
 <div class="am-g">
   <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
-  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch</b><br>Click and drag</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch</b><br>Hold and move to select text or drag files; open the hand to drop</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
   <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>

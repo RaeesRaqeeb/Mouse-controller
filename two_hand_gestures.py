@@ -89,7 +89,7 @@ _POSE_FSM = {
 _PALM_POINTS = (0, 5, 9, 13, 17)
 _DISCRETE_COOLDOWN_S = 0.60
 _POINTER_FREEZE_POSES = frozenset(
-    {"pinch", "drag_start", "drag_hold", "right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
+    {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
 )
 
 
@@ -325,12 +325,16 @@ class TwoHandGestureEngine:
             self._dragging = True
             self._pinch_entry = True
             mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
+            mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose in ("drag_hold", "pinch"):
             if pose == "pinch" and self._forced_right_pose is None:
                 if not self._dragging:
                     self._dragging = True
                     mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
-            # freeze-on-pinch: no MOVE
+            elif pose == "drag_hold" and not self._dragging:
+                self._dragging = True
+                mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
+            mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose == "right_click":
             if self._forced_right_pose == "right_click":
                 mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
