@@ -95,15 +95,17 @@ pinch only arms after the fingers have been clearly apart.
 ### Current demo limitations
 
 - The app starts **DISARMED**. Arm and disarm from the Streamlit sidebar (**Arm controls** / **Disarm controls**), which call `ControlGate.handle_voice(VOICE_ACTIVATE / VOICE_DEACTIVATE)`.
-- `VoiceCommandListener` is still a queue stub: there is no microphone or grammar recognizer. `poll()` only drains events already pushed onto the deque. Spoken `Wake up buddy` / `sleep time buddy` work in the parser tests, not from the camera loop unless something enqueues them.
-- Live MediaPipe frames default to right-hand open-hand MOVE. Other v1 poses are wired through `_debug_force_right_pose` / `_debug_force_left_pose` (used by tests), not full landmark classifiers yet.
-- Linux system actions need X11 (`xdotool`) and PulseAudio (`pactl`). Missing tools are logged, not raised into the UI.
+- **Voice is UI-arm + parse stub, not live speech.** `parse_voice_command` maps `Wake up buddy` / `sleep time buddy` to activate/deactivate. `VoiceCommandListener` only drains a deque that the camera loop never fills; there is no microphone thread and no offline grammar recognizer. Do not expect spoken wake/sleep to arm the live demo.
+- `_debug_force_*` remain test-only overrides. Live frames classify poses from palm-normalised landmarks (`extract_features` / `FingerStateDetector`) with pinch hysteresis and discrete-gesture cooldowns.
+- Linux system actions need X11 (`xdotool`) and PulseAudio (`pactl`). Missing tools are logged, not raised into the UI. Shaka lock is sticky until Disarm.
 
 ## Technical summary
 
 ```
-webcam ─► flip ─► MediaPipe Hands (1 hand, complexity 1) ─► 21 landmarks (px)
-        ─► features (palm-normalised) ─► finger states ─► FSM ─► 1€ filter ─► pyautogui
+webcam ─► flip ─► MediaPipe Hands (2 hands) ─► RoleAssigner
+        ─► TwoHandGestureEngine (palm-normalised poses, 1€, ROI→screen)
+        ─► ControlGate ─► OSController / LinuxSystemRouter
+HUD/status use that same two-hand action stream (not the one-hand FSM).
 ```
 
 - **Depth-invariant normalisation** — every pinch distance is divided by the palm scale

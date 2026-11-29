@@ -4,9 +4,26 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
 
+import numpy as np
+
 from filters import OneEuroFilter
-from gestures import Action, ActionType
-from multi_hand import AssignedHands
+from gestures import (
+    INDEX_TIP,
+    MIDDLE_TIP,
+    RING_TIP,
+    Action,
+    ActionType,
+    FingerStateDetector,
+    FSMState,
+    GestureConfig,
+    GestureEngine,
+    GestureEvent,
+    GestureOutput,
+    HandFeatures,
+    extract_features,
+    normalized_distance,
+)
+from multi_hand import AssignedHands, HandObservation
 
 
 class SystemActionType(str, Enum):
@@ -30,16 +47,82 @@ class TwoHandFrameOutput:
     system_actions: list[SystemAction] = field(default_factory=list)
     pointer_owner: Literal["right", "left", "none"] = "none"
     debug_state: dict[str, str] = field(default_factory=dict)
+    cursor: tuple[int, int] = (0, 0)
+    tip_px: tuple[int, int] | None = None
+    in_box: bool = False
+    roi_px: tuple[int, int, int, int] = (0, 0, 0, 0)
+    overlay_state: FSMState = FSMState.NO_HAND
+    indicator: str = "frozen"
+    features: HandFeatures | None = None
+    events: list[GestureEvent] = field(default_factory=list)
+
+    def to_overlay(self) -> GestureOutput:
+        return GestureOutput(
+            state=self.overlay_state,
+            actions=list(self.mouse_actions),
+            events=list(self.events),
+            cursor=self.cursor,
+            tip_px=self.tip_px,
+            in_box=self.in_box,
+            indicator=self.indicator,
+            features=self.features,
+            roi_px=self.roi_px,
+        )
+
+
+_POSE_FSM = {
+    "open": FSMState.TRACKING,
+    "fist": FSMState.CLUTCH,
+    "pinch": FSMState.PINCH,
+    "drag_start": FSMState.DRAGGING,
+    "drag_hold": FSMState.DRAGGING,
+    "right_click": FSMState.RIGHT_CLICK,
+    "middle_click": FSMState.RIGHT_CLICK,
+    "scroll": FSMState.SCROLLING,
+    "scroll_up": FSMState.SCROLLING,
+    "scroll_down": FSMState.SCROLLING,
+    "ok": FSMState.IDLE,
+    "peace": FSMState.IDLE,
+    "shaka": FSMState.CLUTCH,
+    "workspace": FSMState.IDLE,
+    "volume_set": FSMState.TRACKING,
+}
+
+_PALM_POINTS = (0, 5, 9, 13, 17)
+_DISCRETE_COOLDOWN_S = 0.60
 
 
 class TwoHandGestureEngine:
-    def __init__(self, screen_size: tuple[int, int]) -> None:
+    def __init__(self, screen_size: tuple[int, int], config: GestureConfig | None = None) -> None:
         self.screen_size = screen_size
-        self._fx = OneEuroFilter(min_cutoff=0.8, beta=0.020, d_cutoff=1.0)
-        self._fy = OneEuroFilter(min_cutoff=0.8, beta=0.020, d_cutoff=1.0)
+        self.config = config or GestureConfig()
+        self._mapper = GestureEngine(screen_size, self.config)
+        self._fx = OneEuroFilter(min_cutoff=self.config.min_cutoff, beta=self.config.beta, d_cutoff=self.config.d_cutoff)
+        self._fy = OneEuroFilter(min_cutoff=self.config.min_cutoff, beta=self.config.beta, d_cutoff=self.config.d_cutoff)
+        self._fscroll = OneEuroFilter(min_cutoff=1.0, beta=0.01, d_cutoff=1.0)
+        self._right_detector = FingerStateDetector()
+        self._left_detector = FingerStateDetector()
         self._forced_right_pose: str | None = None
         self._forced_left_pose: str | None = None
         self._dragging: bool = False
+        self._cursor: tuple[int, int] = (screen_size[0] // 2, screen_size[1] // 2)
+        self._right_pose = "idle"
+        self._left_pose = "idle"
+        self._last_discrete: dict[str, float] = {}
+        self._scroll_anchor: float | None = None
+        self._scroll_palm = 1.0
+        self._had_pointer = False
+        self._pinch_entry = False
+        self._right_click_held = False
+        self._middle_click_held = False
+
+    def update_config(self, **changes) -> None:
+        self._mapper.update_config(**changes)
+        self.config = self._mapper.config
+        for f in (self._fx, self._fy):
+            f.min_cutoff = self.config.min_cutoff
+            f.beta = self.config.beta
+            f.d_cutoff = self.config.d_cutoff
 
     def _debug_force_right_pose(self, pose: str) -> None:
         self._forced_right_pose = pose
@@ -47,86 +130,244 @@ class TwoHandGestureEngine:
     def _debug_force_left_pose(self, pose: str) -> None:
         self._forced_left_pose = pose
 
-    def _left_system_actions(self) -> list[SystemAction]:
+    def release(self) -> list[Action]:
+        actions: list[Action] = []
+        if self._dragging:
+            actions.append(Action(ActionType.MOUSE_UP, *self._cursor))
+        self._dragging = False
+        self._pinch_entry = False
+        self._right_click_held = False
+        self._middle_click_held = False
+        self._scroll_anchor = None
+        return actions
+
+    def _edge_discrete(self, name: str, timestamp: float) -> bool:
+        last = self._last_discrete.get(name, -1e9)
+        if timestamp - last < _DISCRETE_COOLDOWN_S:
+            return False
+        self._last_discrete[name] = timestamp
+        return True
+
+    def _classify_right(self, feat: HandFeatures, lm: np.ndarray) -> str:
+        thumb, index, middle, ring, pinky = feat.fingers
+        thr = self.config.pinch_threshold
+        rel = thr * self.config.release_factor
+        pi, pm = feat.pinch_index, feat.pinch_middle
+        pr = normalized_distance(lm, 4, RING_TIP, feat.palm_scale)
+        im_close = normalized_distance(lm, INDEX_TIP, MIDDLE_TIP, feat.palm_scale)
+
+        if self._right_pose == "pinch":
+            if pi <= rel:
+                return "pinch"
+        if self._right_pose == "right_click":
+            if pm <= rel:
+                return "right_click"
+        if self._right_pose == "middle_click":
+            if pr <= rel:
+                return "middle_click"
+        if self._right_pose == "scroll":
+            if im_close <= 0.50 and index and middle:
+                return "scroll"
+
+        if not any(feat.fingers):
+            return "fist"
+
+        pinches = (("pinch", pi), ("right_click", pm), ("middle_click", pr))
+        name, dist = min(pinches, key=lambda item: item[1])
+        if dist < thr:
+            return name
+
+        if index and middle and not ring and not pinky and im_close < 0.40:
+            return "scroll"
+        if all(feat.fingers) and pi > thr * self.config.pre_click_factor and pm > thr * self.config.pre_click_factor:
+            return "open"
+        if index and not middle and not ring and not pinky and pi > thr * self.config.pre_click_factor:
+            return "open"
+        return "idle"
+
+    def _classify_left(self, feat: HandFeatures, lm: np.ndarray) -> str:
+        thumb, index, middle, ring, pinky = feat.fingers
+        thr = self.config.pinch_threshold
+        rel = thr * self.config.release_factor
+        pi, pm = feat.pinch_index, feat.pinch_middle
+
+        if self._left_pose == "ok" and pi <= rel and middle and ring and pinky:
+            return "ok"
+        if self._left_pose == "workspace" and pm <= rel and index:
+            return "workspace"
+        if self._left_pose == "peace" and index and middle and not ring and not pinky:
+            return "peace"
+        if self._left_pose == "shaka" and thumb and pinky and not index and not middle and not ring:
+            return "shaka"
+        if self._left_pose == "volume_set" and all(feat.fingers):
+            return "volume_set"
+
+        if thumb and pinky and not index and not middle and not ring:
+            return "shaka"
+        if pi < thr and middle and ring and pinky:
+            return "ok"
+        if pm < thr and index and not ring and not pinky:
+            return "workspace"
+        if index and middle and not ring and not pinky and pi > thr:
+            return "peace"
+        if all(feat.fingers) and pi > thr:
+            return "volume_set"
+        return "idle"
+
+    def _left_system_actions(
+        self,
+        assigned: AssignedHands,
+        timestamp: float,
+        volume_unlocked: bool,
+    ) -> tuple[list[SystemAction], dict[str, str], HandFeatures | None]:
+        if assigned.left is None:
+            self._left_pose = "idle"
+            return [], {}, None
         pose = self._forced_left_pose
+        feat = extract_features(assigned.left.landmarks_px, self._left_detector)
+        if pose is None:
+            pose = self._classify_left(feat, assigned.left.landmarks_px)
+        debug = {"left_pose": pose}
+        prev = self._left_pose
+        self._left_pose = pose
+        forced = self._forced_left_pose is not None
         if pose == "ok":
-            return [SystemAction(SystemActionType.TOGGLE_LAUNCHER)]
+            if forced or (prev != "ok" and self._edge_discrete("ok", timestamp)):
+                return [SystemAction(SystemActionType.TOGGLE_LAUNCHER)], debug, feat
+            return [], debug, feat
         if pose == "peace":
-            return [SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)]
+            if forced or (prev != "peace" and self._edge_discrete("peace", timestamp)):
+                return [SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)], debug, feat
+            return [], debug, feat
         if pose == "shaka":
-            return [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)]
+            if forced or (prev != "shaka" and self._edge_discrete("shaka", timestamp)):
+                return [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)], debug, feat
+            return [], debug, feat
         if pose == "workspace":
-            return [SystemAction(SystemActionType.WORKSPACE_SWITCH)]
+            if forced or (prev != "workspace" and self._edge_discrete("workspace", timestamp)):
+                return [SystemAction(SystemActionType.WORKSPACE_SWITCH)], debug, feat
+            return [], debug, feat
         if pose == "volume_set":
-            return [SystemAction(SystemActionType.SET_VOLUME, value=40.0)]
-        return []
+            if forced:
+                return [SystemAction(SystemActionType.SET_VOLUME, value=40.0)], debug, feat
+            if volume_unlocked:
+                span = max(1.20, 1e-6)
+                value = float(min(100.0, max(0.0, (feat.pinch_index - 0.20) / span * 100.0)))
+                return [SystemAction(SystemActionType.SET_VOLUME, value=value)], debug, feat
+            return [], debug, feat
+        return [], debug, feat
+
+    def _map_pointer(self, hand: HandObservation, timestamp: float, frame_w: int, frame_h: int) -> tuple[int, int, tuple[int, int], bool]:
+        lm = hand.landmarks_px
+        tip = (float(lm[INDEX_TIP, 0]), float(lm[INDEX_TIP, 1]))
+        mx, my = self._mapper.map_to_screen(tip[0], tip[1], frame_w, frame_h)
+        fx = self._fx(mx, timestamp)
+        fy = self._fy(my, timestamp)
+        self._cursor = self._mapper._clamp(fx, fy)
+        in_box = self._mapper.tip_in_box(tip[0], tip[1], frame_w, frame_h) and not self._mapper.hand_cut_off(
+            lm, frame_w, frame_h
+        )
+        return self._cursor, (int(round(tip[0])), int(round(tip[1]))), in_box
+
+    def _scroll_amount(self, lm: np.ndarray, feat: HandFeatures, timestamp: float) -> float:
+        palm_y = self._fscroll(float(lm[_PALM_POINTS, 1].mean()), timestamp)
+        if self._scroll_anchor is None:
+            self._scroll_anchor = palm_y
+            self._scroll_palm = max(feat.palm_scale, 1e-6)
+            return 0.0
+        disp = (self._scroll_anchor - palm_y) / self._scroll_palm
+        excess = min(max(abs(disp) - self.config.scroll_deadzone, 0.0), 1.0)
+        if excess <= 0:
+            return 0.0
+        return float(np.copysign(excess * self.config.scroll_sensitivity * 0.05, disp))
 
     def _pointer_mouse(
         self,
-        hand,
+        hand: HandObservation,
         timestamp: float,
         owner: Literal["right", "left"],
         left_actions: list[SystemAction],
         left_debug: dict[str, str],
+        frame_size: tuple[int, int],
+        left_feat: HandFeatures | None,
     ) -> TwoHandFrameOutput:
+        frame_w, frame_h = frame_size
+        cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h)
+        roi = self._mapper.roi(frame_w, frame_h)
+        feat = extract_features(hand.landmarks_px, self._right_detector if owner == "right" else self._left_detector)
         use_right_poses = owner == "right"
-        if use_right_poses and self._forced_right_pose == "fist":
-            return TwoHandFrameOutput(
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "fist", **left_debug},
-            )
-        x = self._fx(hand.landmarks_px[0, 0], timestamp)
-        y = self._fy(hand.landmarks_px[0, 1], timestamp)
-        if use_right_poses and self._forced_right_pose == "drag_start":
+        pose = self._forced_right_pose if use_right_poses else "open"
+        if use_right_poses and self._forced_right_pose is None:
+            pose = self._classify_right(feat, hand.landmarks_px)
+        self._right_pose = pose if use_right_poses else self._right_pose
+
+        mouse: list[Action] = []
+        if use_right_poses and pose == "fist":
+            mouse.extend(self.release())
+        elif use_right_poses and pose in ("drag_start",):
             self._dragging = True
-            return TwoHandFrameOutput(
-                mouse_actions=[Action(ActionType.MOUSE_DOWN, int(x), int(y))],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "drag_start", **left_debug},
-            )
-        if use_right_poses and self._forced_right_pose in ("drag_hold", "pinch"):
-            return TwoHandFrameOutput(
-                mouse_actions=[],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": self._forced_right_pose, **left_debug},
-            )
-        if use_right_poses and self._forced_right_pose == "right_click":
-            return TwoHandFrameOutput(
-                mouse_actions=[Action(ActionType.RIGHT_CLICK, int(x), int(y))],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "right_click", **left_debug},
-            )
-        if use_right_poses and self._forced_right_pose == "middle_click":
-            return TwoHandFrameOutput(
-                mouse_actions=[Action(ActionType.MIDDLE_CLICK, int(x), int(y))],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "middle_click", **left_debug},
-            )
-        if use_right_poses and self._forced_right_pose == "scroll_up":
-            return TwoHandFrameOutput(
-                mouse_actions=[Action(ActionType.SCROLL, amount=1.0)],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "scroll_up", **left_debug},
-            )
-        if use_right_poses and self._forced_right_pose == "scroll_down":
-            return TwoHandFrameOutput(
-                mouse_actions=[Action(ActionType.SCROLL, amount=-1.0)],
-                system_actions=left_actions,
-                pointer_owner=owner,
-                debug_state={"right_pose": "scroll_down", **left_debug},
-            )
-        pose_debug = {"right_pose": "open"} if use_right_poses else {"left_pointer": "open"}
+            self._pinch_entry = True
+            mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
+        elif use_right_poses and pose in ("drag_hold", "pinch"):
+            if pose == "pinch" and self._forced_right_pose is None:
+                if not self._dragging:
+                    self._dragging = True
+                    mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
+            # freeze-on-pinch: no MOVE
+        elif use_right_poses and pose == "right_click":
+            if self._forced_right_pose == "right_click":
+                mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
+            elif not self._right_click_held and self._edge_discrete("right_click", timestamp):
+                mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
+            self._right_click_held = True
+        elif use_right_poses and pose == "middle_click":
+            if self._forced_right_pose == "middle_click":
+                mouse.append(Action(ActionType.MIDDLE_CLICK, *cursor))
+            elif not self._middle_click_held and self._edge_discrete("middle_click", timestamp):
+                mouse.append(Action(ActionType.MIDDLE_CLICK, *cursor))
+            self._middle_click_held = True
+        elif use_right_poses and pose in ("scroll_up", "scroll_down", "scroll"):
+            if pose == "scroll_up":
+                mouse.append(Action(ActionType.SCROLL, amount=1.0))
+            elif pose == "scroll_down":
+                mouse.append(Action(ActionType.SCROLL, amount=-1.0))
+            else:
+                amount = self._scroll_amount(hand.landmarks_px, feat, timestamp)
+                if amount != 0.0:
+                    mouse.append(Action(ActionType.SCROLL, amount=amount))
+        else:
+            if self._dragging and use_right_poses:
+                mouse.append(Action(ActionType.MOUSE_UP, *cursor))
+                self._dragging = False
+                self._pinch_entry = False
+            if pose in ("open", "volume_set") or not use_right_poses:
+                mouse.append(Action(ActionType.MOVE, *cursor))
+            self._scroll_anchor = None
+
+        if pose not in ("right_click",):
+            self._right_click_held = False
+        if pose not in ("middle_click",):
+            self._middle_click_held = False
+        if pose not in ("scroll", "scroll_up", "scroll_down"):
+            self._scroll_anchor = None
+
+        overlay = _POSE_FSM.get(pose, FSMState.TRACKING)
+        if not in_box:
+            overlay = FSMState.OUT_OF_BOX
+        indicator = GestureEngine._indicator(overlay)
+        pose_debug = {"right_pose": pose} if use_right_poses else {"left_pointer": pose}
         return TwoHandFrameOutput(
-            mouse_actions=[Action(ActionType.MOVE, int(x), int(y))],
+            mouse_actions=mouse,
             system_actions=left_actions,
             pointer_owner=owner,
             debug_state={**pose_debug, **left_debug},
+            cursor=cursor,
+            tip_px=tip_px,
+            in_box=in_box,
+            roi_px=roi,
+            overlay_state=overlay,
+            indicator=indicator,
+            features=feat if use_right_poses else left_feat or feat,
         )
 
     def process(
@@ -134,22 +375,67 @@ class TwoHandGestureEngine:
         assigned: AssignedHands,
         timestamp: float,
         pointer_owner: Literal["right", "left", "none"] | None = None,
+        frame_size: tuple[int, int] = (1280, 720),
+        volume_unlocked: bool = False,
     ) -> TwoHandFrameOutput:
-        left_actions = self._left_system_actions() if assigned.left is not None else []
-        left_debug = {"left_pose": self._forced_left_pose} if assigned.left is not None and self._forced_left_pose else {}
+        left_actions, left_debug, left_feat = self._left_system_actions(assigned, timestamp, volume_unlocked)
+        roi = self._mapper.roi(*frame_size)
+        events: list[GestureEvent] = []
+        has_pointer = False
+
         if pointer_owner == "left":
             if assigned.left is None:
+                if self._had_pointer:
+                    events.append(GestureEvent.HAND_LOST)
+                self._had_pointer = False
                 return TwoHandFrameOutput(
                     system_actions=left_actions,
                     pointer_owner="left",
                     debug_state=left_debug,
+                    cursor=self._cursor,
+                    roi_px=roi,
+                    overlay_state=FSMState.NO_HAND,
+                    events=events,
+                    features=left_feat,
                 )
-            return self._pointer_mouse(assigned.left, timestamp, "left", left_actions, left_debug)
-        if assigned.right is None:
+            has_pointer = True
+            out = self._pointer_mouse(assigned.left, timestamp, "left", left_actions, left_debug, frame_size, left_feat)
+        elif assigned.right is None:
             owner: Literal["right", "left", "none"] = "left" if assigned.left is not None else "none"
+            if self._had_pointer:
+                events.append(GestureEvent.HAND_LOST)
+            self._had_pointer = False
+            overlay = FSMState.IDLE if assigned.left is not None else FSMState.NO_HAND
             return TwoHandFrameOutput(
                 system_actions=left_actions,
                 pointer_owner=owner,
                 debug_state=left_debug,
+                cursor=self._cursor,
+                roi_px=roi,
+                overlay_state=overlay,
+                events=events,
+                features=left_feat,
             )
-        return self._pointer_mouse(assigned.right, timestamp, "right", left_actions, left_debug)
+        else:
+            has_pointer = True
+            out = self._pointer_mouse(assigned.right, timestamp, "right", left_actions, left_debug, frame_size, left_feat)
+
+        if has_pointer and not self._had_pointer:
+            events.append(GestureEvent.HAND_FOUND)
+        self._had_pointer = has_pointer
+        if events:
+            return TwoHandFrameOutput(
+                mouse_actions=out.mouse_actions,
+                system_actions=out.system_actions,
+                pointer_owner=out.pointer_owner,
+                debug_state=out.debug_state,
+                cursor=out.cursor,
+                tip_px=out.tip_px,
+                in_box=out.in_box,
+                roi_px=out.roi_px,
+                overlay_state=out.overlay_state,
+                indicator=out.indicator,
+                features=out.features,
+                events=events,
+            )
+        return out

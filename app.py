@@ -2,9 +2,10 @@
 Air Mouse · Gesture HCI — Streamlit front-end and live CV pipeline.
 
 Pipeline per frame:
-    webcam -> horizontal flip -> MediaPipe Hands (21 landmarks)
-           -> gestures.GestureEngine (palm-normalised features + FSM + 1€ filter)
-           -> OSController (pyautogui) -> HUD overlay -> Streamlit
+    webcam -> horizontal flip -> MediaPipe Hands (up to 2 hands)
+           -> RoleAssigner -> TwoHandGestureEngine (palm-normalised poses + ROI map)
+           -> ControlGate -> OSController / LinuxSystemRouter
+           -> HUD overlay follows the same two-hand action stream
 
 Run:  streamlit run app.py
 """
@@ -46,7 +47,6 @@ from gestures import (
     GestureEngine,
     GestureEvent,
     GestureOutput,
-    to_pixel_landmarks,
 )
 from linux_system_router import LinuxSystemRouter
 from multi_hand import HandObservation, RoleAssigner
@@ -708,9 +708,9 @@ GESTURE_GUIDE = """
   <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Super+Tab</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
-<div class="am-foot">Starts <b>DISARMED</b>. Use sidebar Arm / Disarm (voice listener is a queue stub).
-Launcher mode hands the pointer to the left hand. Live pose classifiers still use debug hooks
-except default right-hand open MOVE.</div>
+<div class="am-foot">Starts <b>DISARMED</b>. Use sidebar Arm / Disarm. Voice is UI-arm plus
+<code>parse_voice_command</code> (no microphone thread). HUD follows the two-hand action stream.
+Shaka lock stays until Disarm.</div>
 """
 
 _IMAGE_MODE: dict = {}
@@ -820,6 +820,7 @@ def main() -> None:
 
     # Any rerun interrupts the loop: never leave the OS mouse button held down.
     os_ctl.release_all()
+    os_ctl.execute(gesture_engine.release())
     engine.release()
 
     # ------------------------------------------------------------- sidebar
@@ -855,6 +856,8 @@ def main() -> None:
         if arm_col.button("Arm controls"):
             gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
         if disarm_col.button("Disarm controls"):
+            os_ctl.execute(gesture_engine.release())
+            os_ctl.release_all()
             system_router.adopt_volume_baseline(gate.state.volume_baseline)
             gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
             try:
@@ -893,6 +896,13 @@ def main() -> None:
         pinch_threshold=float(pinch_thr),
         scroll_sensitivity=float(scroll_sens),
     )
+    gesture_engine.update_config(
+        roi_margin=margin / 100.0,
+        min_cutoff=float(min_cutoff),
+        beta=float(beta),
+        pinch_threshold=float(pinch_thr),
+        scroll_sensitivity=float(scroll_sens),
+    )
     if reset:
         os_ctl.execute(engine.reset())
         os_ctl.release_all()
@@ -902,7 +912,7 @@ def main() -> None:
     # ---------------------------------------------------------- main stage
     st.markdown('<div class="am-title">Air Mouse · Gesture HCI</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="am-sub">MediaPipe Hands → palm-normalised geometry → gesture FSM → 1€ filter → OS cursor</div>',
+        '<div class="am-sub">MediaPipe Hands (2) → role assigner → two-hand poses + ROI map → control gate → OS</div>',
         unsafe_allow_html=True,
     )
     col_feed, col_side = st.columns([2.3, 1], gap="medium")
@@ -996,6 +1006,9 @@ def main() -> None:
 
             now = time.perf_counter()
             for command in voice.poll():
+                if command == VoiceCommand.VOICE_DEACTIVATE:
+                    os_ctl.execute(gesture_engine.release())
+                    os_ctl.release_all()
                 system_router.adopt_volume_baseline(gate.state.volume_baseline)
                 gate.handle_voice(command)
                 if command == VoiceCommand.VOICE_DEACTIVATE:
@@ -1006,7 +1019,13 @@ def main() -> None:
 
             observations = tracker.process(rgb, (w, h))
             assigned = role_assigner.assign(observations, (w, h))
-            frame_out = gesture_engine.process(assigned, now, pointer_owner=gate.state.pointer_owner)
+            frame_out = gesture_engine.process(
+                assigned,
+                now,
+                pointer_owner=gate.state.pointer_owner,
+                frame_size=(w, h),
+                volume_unlocked=gate.state.volume_unlocked,
+            )
             mouse_actions, system_actions, gate_state = gate.route(frame_out)
             os_ctl.execute(mouse_actions)
             try:
@@ -1021,9 +1040,8 @@ def main() -> None:
                 pointer = assigned.left
             else:
                 pointer = assigned.right or assigned.left
-            lm_norm = pointer.landmarks_norm if pointer is not None else None
-            lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
-            out = engine.process(lm_px, (w, h), now)
+            lm_px = pointer.landmarks_px if pointer is not None else None
+            out = frame_out.to_overlay()
             sounds.handle(out.events)
 
             dt = now - t_prev
@@ -1060,10 +1078,14 @@ def main() -> None:
                 elif out.state == FSMState.OUT_OF_BOX:
                     status_ph.caption("Hand is outside the Active Trackpad box — cursor frozen until you come back.")
                 else:
-                    status_ph.caption(f"Index tip at {out.tip_px} px · cursor {out.cursor}")
+                    poses = frame_out.debug_state
+                    status_ph.caption(
+                        f"Pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
+                    )
             frame_i += 1
     finally:
         # Runs on Streamlit reruns/stops too: drop any held button.
+        os_ctl.execute(gesture_engine.release())
         os_ctl.execute(engine.release())
         os_ctl.release_all()
 

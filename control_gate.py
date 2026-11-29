@@ -55,6 +55,9 @@ class ControlGate:
             elif action.type == SystemActionType.ROLLBACK_VOLUME:
                 self.state.volume_baseline = None
 
+        if not self.state.volume_unlocked:
+            outbound = [a for a in outbound if a.type != SystemActionType.SET_VOLUME]
+
         if self.state.controls_locked:
             return [], [], self.state
 

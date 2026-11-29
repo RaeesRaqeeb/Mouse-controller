@@ -1,8 +1,12 @@
 import numpy as np
 
+from gestures import ActionType, GestureEngine
 from multi_hand import AssignedHands, HandObservation
+from test_core import make_hand
 from two_hand_gestures import SystemActionType, TwoHandGestureEngine
-from gestures import ActionType
+
+FRAME = (1280, 720)
+SCREEN = (1920, 1080)
 
 
 def _obs(label: str, center_x: float, center_y: float) -> HandObservation:
@@ -15,11 +19,30 @@ def _obs(label: str, center_x: float, center_y: float) -> HandObservation:
     return HandObservation(label=label, score=0.99, landmarks_norm=norm, landmarks_px=px)
 
 
-def test_right_open_hand_moves_cursor():
-    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
-    out = engine.process(AssignedHands(left=None, right=_obs("right", 0.75, 0.40), rejected=[]), 0.0)
-    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
-    assert out.pointer_owner == "right"
+def _pose_obs(label: str, pose: str, center=(640.0, 400.0), L=100.0) -> HandObservation:
+    if pose == "ok":
+        lm = make_hand("open", center=center, L=L)
+        lm[4] = lm[8].copy()
+    elif pose == "shaka":
+        lm = make_hand("fist", center=center, L=L)
+        open_pinky = make_hand("open", center=center, L=L)
+        lm[17:21] = open_pinky[17:21]
+        lm[1:5] = open_pinky[1:5]
+    elif pose == "ring_pinch":
+        lm = make_hand("fist", center=center, L=L)
+        lm[4] = lm[16].copy()
+    elif pose == "close_peace":
+        lm = make_hand("peace", center=center, L=L)
+        mid = (lm[8] + lm[12]) / 2.0
+        lm[8] = mid
+        lm[12] = mid
+    else:
+        lm = make_hand(pose, center=center, L=L)
+    w, h = FRAME
+    norm = np.zeros((21, 3), dtype=float)
+    norm[:, 0] = lm[:, 0] / w
+    norm[:, 1] = lm[:, 1] / h
+    return HandObservation(label=label, score=0.99, landmarks_norm=norm, landmarks_px=lm)
 
 
 def test_right_hand_pause_emits_no_move_when_fist_detected():
@@ -105,19 +128,24 @@ def test_left_workspace_emits_workspace_switch():
 
 
 def test_preferred_left_owner_moves_from_left_landmarks():
-    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
-    left = _obs("left", 0.20, 0.30)
-    right = _obs("right", 0.80, 0.70)
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    left = _pose_obs("left", "open", center=(400.0, 360.0))
+    right = _pose_obs("right", "open", center=(900.0, 400.0))
     out = engine.process(
         AssignedHands(left=left, right=right, rejected=[]),
         0.0,
         pointer_owner="left",
+        frame_size=FRAME,
     )
     assert out.pointer_owner == "left"
     moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
     assert moves
-    assert moves[0].x == int(left.landmarks_px[0, 0])
-    assert moves[0].y == int(left.landmarks_px[0, 1])
+    mapper = GestureEngine(SCREEN)
+    tip = left.landmarks_px[8]
+    sx, sy = mapper.map_to_screen(float(tip[0]), float(tip[1]), *FRAME)
+    assert abs(moves[0].x - sx) < 3
+    assert abs(moves[0].y - sy) < 3
+    assert moves[0].x != int(left.landmarks_px[0, 0])
 
 
 def test_preferred_left_owner_without_left_emits_no_mouse():
@@ -138,3 +166,65 @@ def test_left_volume_set_emits_set_volume_with_value():
     out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
     assert [a.type for a in out.system_actions] == [SystemActionType.SET_VOLUME]
     assert out.system_actions[0].value is not None
+
+
+def test_right_open_hand_moves_cursor():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    out = engine.process(AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]), 0.0, frame_size=FRAME)
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+    assert out.pointer_owner == "right"
+
+
+def test_open_hand_move_uses_roi_screen_mapping_not_wrist_pixels():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    hand = _pose_obs("right", "open", center=(640.0, 400.0))
+    out = engine.process(AssignedHands(left=None, right=hand, rejected=[]), 0.0, frame_size=FRAME)
+    moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
+    assert moves
+    wrist_x, wrist_y = int(hand.landmarks_px[0, 0]), int(hand.landmarks_px[0, 1])
+    assert (moves[0].x, moves[0].y) != (wrist_x, wrist_y)
+    assert 0 <= moves[0].x < SCREEN[0]
+    assert 0 <= moves[0].y < SCREEN[1]
+
+
+def test_landmark_pinch_emits_mouse_down_without_move():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    assigned = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
+    out = engine.process(assigned, 0.0, frame_size=FRAME)
+    types = [a.type for a in out.mouse_actions]
+    assert ActionType.MOUSE_DOWN in types
+    assert ActionType.MOVE not in types
+
+
+def test_landmark_fist_emits_no_move():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    out = engine.process(AssignedHands(left=None, right=_pose_obs("right", "fist"), rejected=[]), 0.0, frame_size=FRAME)
+    assert out.mouse_actions == []
+
+
+def test_landmark_ok_emits_toggle_launcher_once():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    assigned = AssignedHands(left=_pose_obs("left", "ok"), right=None, rejected=[])
+    first = engine.process(assigned, 0.0, frame_size=FRAME)
+    second = engine.process(assigned, 0.05, frame_size=FRAME)
+    assert [a.type for a in first.system_actions] == [SystemActionType.TOGGLE_LAUNCHER]
+    assert second.system_actions == []
+
+
+def test_landmark_open_volume_requires_unlock():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    assigned = AssignedHands(left=_pose_obs("left", "open"), right=None, rejected=[])
+    locked = engine.process(assigned, 0.0, frame_size=FRAME, volume_unlocked=False)
+    assert not any(a.type == SystemActionType.SET_VOLUME for a in locked.system_actions)
+    unlocked = engine.process(assigned, 0.2, frame_size=FRAME, volume_unlocked=True)
+    vols = [a for a in unlocked.system_actions if a.type == SystemActionType.SET_VOLUME]
+    assert vols and vols[0].value is not None
+
+
+def test_release_emits_mouse_up_after_drag():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    engine._debug_force_right_pose("drag_start")
+    engine.process(AssignedHands(left=None, right=_obs("right", 0.70, 0.40), rejected=[]), 0.5)
+    up = engine.release()
+    assert [a.type for a in up] == [ActionType.MOUSE_UP]
+    assert engine.release() == []

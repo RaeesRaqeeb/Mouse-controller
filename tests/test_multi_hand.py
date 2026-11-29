@@ -29,6 +29,20 @@ def test_assign_keeps_best_left_and_right_hand():
     assert assigned.right.label == "right"
 
 
+def test_assign_holds_previous_role_across_handedness_flicker():
+    assigner = RoleAssigner(min_score=0.5, edge_margin=0.02, handedness_stability_frames=3)
+    first = assigner.assign([_hand("left", 0.97, 0.25, 0.45)], frame_size=(1280, 720))
+    assert first.left is not None and first.right is None
+    flicker = _hand("right", 0.97, 0.25, 0.45)
+    held = assigner.assign([flicker], frame_size=(1280, 720))
+    assert held.left is not None and held.right is None
+    still = assigner.assign([flicker], frame_size=(1280, 720))
+    assert still.left is not None and still.right is None
+    accepted = assigner.assign([flicker], frame_size=(1280, 720))
+    assert accepted.left is None and accepted.right is not None
+    assert accepted.right.label == "right"
+
+
 def test_assign_rejects_low_score_background_hand():
     assigner = RoleAssigner(min_score=0.8, edge_margin=0.02, handedness_stability_frames=1)
     assigned = assigner.assign(

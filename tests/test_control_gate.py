@@ -194,6 +194,22 @@ def test_voice_deactivate_clears_launcher_and_pointer_owner():
     assert state.pointer_owner == "none"
 
 
+def test_set_volume_suppressed_until_volume_unlocked():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    mouse, system, state = gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.SET_VOLUME, value=40.0)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    assert state.volume_unlocked is False
+    assert system == []
+    assert mouse == []
+
+
 def test_rollback_volume_clears_baseline():
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
