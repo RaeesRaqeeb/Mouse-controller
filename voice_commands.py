@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import ssl
+import subprocess
 import threading
 import time
 import urllib.request
@@ -120,9 +122,37 @@ class VoiceCommandListener:
         self._events.clear()
         return events
 
+    @staticmethod
+    def _recorder_cmd() -> list[str] | None:
+        pw = shutil.which("pw-record")
+        if pw:
+            return [
+                pw,
+                "--rate",
+                str(_SAMPLE_RATE),
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                "-",
+            ]
+        parec = shutil.which("parec")
+        if parec:
+            return [
+                parec,
+                "--rate",
+                str(_SAMPLE_RATE),
+                "--channels",
+                "1",
+                "--format",
+                "s16le",
+                "--raw",
+            ]
+        return None
+
     def _mic_loop(self) -> None:
+        proc = None
         try:
-            import sounddevice as sd
             from vosk import KaldiRecognizer, Model, SetLogLevel
 
             SetLogLevel(-1)
@@ -132,26 +162,37 @@ class VoiceCommandListener:
             rec = KaldiRecognizer(model, _SAMPLE_RATE, _GRAMMAR)
             rec.SetWords(True)
             self.model_ready = True
-            self.status = "listening (speech-gated)"
-            with sd.RawInputStream(
-                samplerate=_SAMPLE_RATE,
-                blocksize=_BLOCK_FRAMES,
-                dtype="int16",
-                channels=1,
-            ) as stream:
-                while self._running:
-                    data, _overflow = stream.read(_BLOCK_FRAMES)
-                    if not rec.AcceptWaveform(bytes(data)):
-                        continue
-                    payload = json.loads(rec.Result() or "{}")
-                    text = str(payload.get("text") or "")
-                    conf = 0.91
-                    words = payload.get("result") or []
-                    if words:
-                        conf = float(sum(w.get("conf", 0.91) for w in words) / max(len(words), 1))
-                    if text:
-                        self.submit_transcript(text, max(conf, 0.75))
+            cmd = self._recorder_cmd()
+            if cmd is None:
+                raise OSError(
+                    "No microphone backend: install PipeWire pw-record or PortAudio (libportaudio2)"
+                )
+            self.status = f"listening ({Path(cmd[0]).name})"
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            assert proc.stdout is not None
+            nbytes = _BLOCK_FRAMES * 2
+            while self._running:
+                data = proc.stdout.read(nbytes)
+                if not data:
+                    break
+                if not rec.AcceptWaveform(data):
+                    continue
+                payload = json.loads(rec.Result() or "{}")
+                text = str(payload.get("text") or "")
+                conf = 0.91
+                words = payload.get("result") or []
+                if words:
+                    conf = float(sum(w.get("conf", 0.91) for w in words) / max(len(words), 1))
+                if text:
+                    self.submit_transcript(text, max(conf, 0.75))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.status = "mic error"
             self._running = False
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()

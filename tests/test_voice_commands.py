@@ -32,6 +32,12 @@ def test_listener_poll_drains_events():
     assert listener.poll() == []
 
 
+def test_pcm_recorder_prefers_pw_record():
+    cmd = VoiceCommandListener._recorder_cmd()
+    assert cmd is not None
+    assert "pw-record" in cmd[0] or "parec" in cmd[0]
+
+
 def test_submit_transcript_enqueues_wake():
     listener = VoiceCommandListener()
     assert listener.submit_transcript("Wake up buddy") == VoiceCommand.VOICE_ACTIVATE
