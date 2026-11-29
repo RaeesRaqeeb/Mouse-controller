@@ -1105,11 +1105,20 @@ def mic_banner(voice: VoiceCommandListener) -> str:
     return f"Mic: {voice.status}{extra}{err}"
 
 
-def apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine) -> None:
-    """Arm/disarm from the mic queue and keep the Live OS toggle in sync."""
+def apply_voice_commands(
+    voice,
+    gate,
+    os_ctl,
+    system_router,
+    gesture_engine,
+    *,
+    bind_toggle: bool = False,
+) -> None:
+    """Arm/disarm from the mic queue. Only write the Live OS toggle before it exists."""
     for command in voice.poll():
         live = command == VoiceCommand.VOICE_ACTIVATE
-        st.session_state["os_enabled"] = live
+        if bind_toggle:
+            st.session_state["os_enabled"] = live
         os_ctl.enabled = live
         if not live:
             os_ctl.execute(gesture_engine.release())
@@ -1199,21 +1208,15 @@ def main() -> None:
             "The mic stays quiet until you speak. Right hand = mouse; left hand = system."
         )
         arm_col, disarm_col = st.columns(2)
-        if arm_col.button("Arm controls"):
+
+        def _on_arm() -> None:
             st.session_state["os_enabled"] = True
-            gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
-            st.rerun()
-        if disarm_col.button("Disarm controls"):
+
+        def _on_disarm() -> None:
             st.session_state["os_enabled"] = False
-            os_ctl.execute(gesture_engine.release())
-            os_ctl.release_all()
-            system_router.adopt_volume_baseline(gate.state.volume_baseline)
-            gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
-            try:
-                system_router.rollback_volume()
-            except Exception as exc:
-                os_ctl._record(exc)
-            st.rerun()
+
+        arm_col.button("Arm controls", on_click=_on_arm)
+        disarm_col.button("Disarm controls", on_click=_on_disarm)
         st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
         if voice.last_error:
             st.warning(voice.last_error)
