@@ -16,6 +16,7 @@ import os
 import platform
 import queue
 import shutil
+from datetime import datetime
 import ssl
 import struct
 import subprocess
@@ -64,6 +65,16 @@ CAPTURE_SIZE = (1280, 720)
 DISPLAY_WIDTH = 960
 TELEMETRY_EVERY_N_FRAMES = 3
 FALLBACK_SCREEN = (1920, 1080)
+OS_CONTROL_LOG = APP_DIR / "os-control.log"
+
+
+def os_log(message: str) -> None:
+    """Append one line to os-control.log (never raises into the camera loop)."""
+    try:
+        with OS_CONTROL_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now().isoformat(timespec='seconds')} {message}\n")
+    except Exception:
+        pass
 
 
 def _xauth_mit_cookie(source: Path) -> str | None:
@@ -185,8 +196,9 @@ class OSController:
         self.scroll_backend = "none"
         self._ydotool = False
         self._ydotool_pos: Optional[Tuple[int, int]] = None
-        self._ydotool_homed = False
         self._ydotoold_proc = None
+        self._uinput = None
+        self._move_count = 0
         try:
             prepare_linux_display()
             import pyautogui
@@ -198,10 +210,16 @@ class OSController:
             self._pg = pyautogui
             self.available = True
             self.scroll_backend = "pyautogui"
-            if sys.platform.startswith("linux") and self._ensure_ydotool():
-                self.scroll_backend = "ydotool"
+            if sys.platform.startswith("linux"):
+                if self._ensure_uinput():
+                    self.scroll_backend = "uinput-abs"
+                    os_log(f"pointer backend=uinput-abs screen={self.screen_size}")
+                elif self._ensure_ydotool():
+                    self.scroll_backend = "ydotool"
+                    os_log("pointer backend=ydotool relative (no origin home)")
         except Exception as exc:  # no display, missing permissions, missing package...
             self.import_error = f"{type(exc).__name__}: {exc}"
+            os_log(f"OSController init failed: {self.import_error}")
         if self.available and sys.platform == "darwin":
             try:  # pixel-precise, smooth scrolling (pyobjc Quartz ships with pyautogui on macOS)
                 import Quartz
@@ -218,6 +236,36 @@ class OSController:
     def _record(self, exc: Exception) -> None:
         self.error_count += 1
         self.last_error = f"{type(exc).__name__}: {exc}"
+        os_log(f"error #{self.error_count} {self.last_error}")
+
+    def _ensure_uinput(self) -> bool:
+        try:
+            from evdev import AbsInfo, UInput, ecodes as e
+        except Exception as exc:
+            os_log(f"evdev import failed: {exc}")
+            return False
+        w, h = self.screen_size
+        try:
+            self._uinput = UInput(
+                events={
+                    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.BTN_TOUCH, e.BTN_TOOL_FINGER],
+                    e.EV_ABS: [
+                        (e.ABS_X, AbsInfo(value=0, min=0, max=max(1, w - 1), fuzz=0, flat=0, resolution=100)),
+                        (e.ABS_Y, AbsInfo(value=0, min=0, max=max(1, h - 1), fuzz=0, flat=0, resolution=100)),
+                    ],
+                    e.EV_REL: [e.REL_WHEEL],
+                },
+                name="Air Mouse",
+                vendor=0x0001,
+                product=0x0001,
+                input_props=[e.INPUT_PROP_DIRECT],
+            )
+            self._e = e
+            return True
+        except Exception as exc:
+            os_log(f"uinput open failed: {type(exc).__name__}: {exc}")
+            self._uinput = None
+            return False
 
     def _ensure_ydotool(self) -> bool:
         if self._ydotool:
@@ -262,29 +310,34 @@ class OSController:
     def _ydotool_run(self, args: List[str]) -> None:
         subprocess.run(["ydotool", *args], check=True, timeout=1.5, capture_output=True)
 
-    def _ydotool_rel(self, dx: int, dy: int) -> None:
-        step = 300
-        while dx or dy:
-            sx = max(-step, min(step, dx))
-            sy = max(-step, min(step, dy))
-            self._ydotool_run(["mousemove", "--delay", "0", "--", str(sx), str(sy)])
-            dx -= sx
-            dy -= sy
-
     def _move_pointer(self, x: int, y: int) -> None:
         x, y = int(x), int(y)
+        w, h = self.screen_size
+        x = max(0, min(w - 1, x))
+        y = max(0, min(h - 1, y))
+        self._move_count += 1
+        if self._uinput is not None:
+            e = self._e
+            self._uinput.write(e.EV_ABS, e.ABS_X, x)
+            self._uinput.write(e.EV_ABS, e.ABS_Y, y)
+            self._uinput.write(e.EV_KEY, e.BTN_TOOL_FINGER, 1)
+            self._uinput.write(e.EV_KEY, e.BTN_TOUCH, 1)
+            self._uinput.syn()
+            if self._move_count <= 5 or self._move_count % 30 == 0:
+                os_log(f"uinput abs move #{self._move_count} -> ({x},{y})")
+            return
         if self._ydotool:
-            # ydotool is relative-only. A single huge "-20000,-20000" home races
-            # the daemon and leaves the compositor cursor pinned at 0,0.
-            if not self._ydotool_homed:
-                for _ in range(6):
-                    self._ydotool_run(["mousemove", "--delay", "0", "--", "-2000", "-2000"])
-                time.sleep(0.05)
-                self._ydotool_pos = (0, 0)
-                self._ydotool_homed = True
-            assert self._ydotool_pos is not None
-            self._ydotool_rel(x - self._ydotool_pos[0], y - self._ydotool_pos[1])
-            self._ydotool_pos = (x, y)
+            if self._ydotool_pos is None:
+                self._ydotool_pos = (x, y)
+                os_log(f"ydotool adopt pos ({x},{y}) without homing")
+                return
+            dx = x - self._ydotool_pos[0]
+            dy = y - self._ydotool_pos[1]
+            if dx or dy:
+                self._ydotool_run(["mousemove", "--delay", "0", "--", str(dx), str(dy)])
+                self._ydotool_pos = (x, y)
+                if self._move_count <= 5 or self._move_count % 30 == 0:
+                    os_log(f"ydotool rel #{self._move_count} d=({dx},{dy}) -> ({x},{y})")
             return
         self._pg.moveTo(x, y)
 
@@ -301,7 +354,7 @@ class OSController:
                     pos = (a.x, a.y)
                     if pos == self._last_pos:
                         continue
-                    if self.mouse_held and not self._ydotool:
+                    if self.mouse_held and self._uinput is None and not self._ydotool:
                         try:
                             pg.dragTo(a.x, a.y, duration=0, button="left", mouseDownUp=False)
                         except TypeError:
@@ -1066,6 +1119,13 @@ def main() -> None:
             except Exception as exc:
                 os_ctl._record(exc)
         st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
+        st.caption(f"Pointer backend: **{os_ctl.scroll_backend}**")
+        with st.expander("OS input log"):
+            st.caption(str(OS_CONTROL_LOG))
+            try:
+                st.code(OS_CONTROL_LOG.read_text(encoding="utf-8")[-4000:] or "(empty)")
+            except FileNotFoundError:
+                st.write("No log yet — restart the app after this update.")
 
         st.markdown("### Tuning")
         margin = st.slider("Active Trackpad Margin (%)", 10, 35, 22, 1)
