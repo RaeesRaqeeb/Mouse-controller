@@ -25,7 +25,7 @@ _WAKE = frozenset({"wake", "wake up", "wake up buddy", "wakeup buddy"})
 _SLEEP = frozenset({"sleep", "sleep time", "sleep time buddy", "sleep buddy"})
 _SAMPLE_RATE = 16000
 _BLOCK_FRAMES = 4000
-_SPEECH_RMS = 350.0
+_SPEECH_RMS = 120.0
 _SILENCE_BLOCKS = 5
 _MODEL_DIRNAME = "vosk-model-small-en-us-0.15"
 _MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
@@ -89,13 +89,22 @@ class VoiceCommandListener:
     def submit_transcript(self, text: str, confidence: float = 0.91) -> VoiceCommand | None:
         command = parse_voice_command(text, confidence)
         self.last_heard = text.strip()
+        try:
+            log = Path(__file__).resolve().parent / "os-control.log"
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} mic heard {text!r} -> {command}\n")
+        except Exception:
+            pass
         if command is not None:
             self._events.append(command)
             self.status = f"heard {command.value}"
+        else:
+            self.status = f"heard {text!r} (not a command)"
         return command
 
     def start(self) -> None:
-        if self._running:
+        alive = self._thread is not None and self._thread.is_alive()
+        if self._running and alive:
             return
         self._running = True
         self._thread = threading.Thread(target=self._mic_loop, name="air-mouse-mic", daemon=True)
@@ -111,7 +120,6 @@ class VoiceCommandListener:
 
     def _mic_loop(self) -> None:
         try:
-            import numpy as np
             import sounddevice as sd
             from vosk import KaldiRecognizer, Model, SetLogLevel
 
@@ -129,38 +137,18 @@ class VoiceCommandListener:
                 dtype="int16",
                 channels=1,
             ) as stream:
-                speaking = False
-                silent = 0
                 while self._running:
                     data, _overflow = stream.read(_BLOCK_FRAMES)
-                    pcm = np.frombuffer(bytes(data), dtype=np.int16)
-                    if pcm.size == 0:
+                    if not rec.AcceptWaveform(bytes(data)):
                         continue
-                    rms = float(np.sqrt(np.mean(pcm.astype(np.float32) ** 2)))
-                    if not speaking:
-                        if rms < _SPEECH_RMS:
-                            time.sleep(0.01)
-                            continue
-                        speaking = True
-                        silent = 0
-                    rec.AcceptWaveform(bytes(data))
-                    if rms < _SPEECH_RMS:
-                        silent += 1
-                    else:
-                        silent = 0
-                    if silent < _SILENCE_BLOCKS:
-                        continue
-                    speaking = False
-                    payload = json.loads(rec.FinalResult() or "{}")
-                    rec = KaldiRecognizer(model, _SAMPLE_RATE, _GRAMMAR)
-                    rec.SetWords(True)
+                    payload = json.loads(rec.Result() or "{}")
                     text = str(payload.get("text") or "")
                     conf = 0.91
                     words = payload.get("result") or []
                     if words:
                         conf = float(sum(w.get("conf", 0.91) for w in words) / max(len(words), 1))
                     if text:
-                        self.submit_transcript(text, conf)
+                        self.submit_transcript(text, max(conf, 0.75))
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.status = "mic error"

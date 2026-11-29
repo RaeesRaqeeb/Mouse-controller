@@ -1099,6 +1099,24 @@ def telemetry_card(out: GestureOutput, cfg: GestureConfig, screen: Tuple[int, in
 </div>"""
 
 
+def apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine) -> None:
+    """Arm/disarm from the mic queue and keep the Live OS toggle in sync."""
+    for command in voice.poll():
+        live = command == VoiceCommand.VOICE_ACTIVATE
+        st.session_state["os_enabled"] = live
+        os_ctl.enabled = live
+        if not live:
+            os_ctl.execute(gesture_engine.release())
+            os_ctl.release_all()
+            system_router.adopt_volume_baseline(gate.state.volume_baseline)
+            try:
+                system_router.rollback_volume()
+            except Exception as exc:
+                os_ctl._record(exc)
+        gate.handle_voice(command)
+        os_ctl._note(f"VOICE {command.value}")
+
+
 def get_state(key, factory):
     if key not in st.session_state:
         st.session_state[key] = factory()
@@ -1128,6 +1146,9 @@ def main() -> None:
     system_router: LinuxSystemRouter = get_state("system_router", LinuxSystemRouter)
     voice: VoiceCommandListener = get_state("voice_listener", VoiceCommandListener)
     voice.start()
+    if "os_enabled" not in st.session_state:
+        st.session_state["os_enabled"] = False
+    apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
 
     # Any rerun interrupts the loop: never leave the OS mouse button held down.
     os_ctl.release_all()
@@ -1138,7 +1159,11 @@ def main() -> None:
     with st.sidebar:
         st.markdown("## 🖐️ Controls")
         run_camera = st.toggle("Start / Stop Camera", value=True)
-        os_enabled = st.toggle("Enable Live OS Cursor Control", value=False)
+        os_enabled = st.toggle("Enable Live OS Cursor Control", key="os_enabled")
+        st.info(
+            f"Mic: {voice.status}"
+            + (f" · last “{voice.last_heard}”" if voice.last_heard else "")
+        )
 
         if not os_ctl.available:
             st.error(
@@ -1167,8 +1192,11 @@ def main() -> None:
         )
         arm_col, disarm_col = st.columns(2)
         if arm_col.button("Arm controls"):
+            st.session_state["os_enabled"] = True
             gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+            st.rerun()
         if disarm_col.button("Disarm controls"):
+            st.session_state["os_enabled"] = False
             os_ctl.execute(gesture_engine.release())
             os_ctl.release_all()
             system_router.adopt_volume_baseline(gate.state.volume_baseline)
@@ -1177,8 +1205,8 @@ def main() -> None:
                 system_router.rollback_volume()
             except Exception as exc:
                 os_ctl._record(exc)
+            st.rerun()
         st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
-        st.caption(f"Mic: {voice.status}" + (f" · last “{voice.last_heard}”" if voice.last_heard else ""))
         if voice.last_error:
             st.warning(voice.last_error)
         st.caption(f"Pointer backend: **{os_ctl.scroll_backend}**")
@@ -1337,21 +1365,7 @@ def main() -> None:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
             now = time.perf_counter()
-            for command in voice.poll():
-                if command == VoiceCommand.VOICE_DEACTIVATE:
-                    os_ctl.enabled = False
-                    os_ctl.execute(gesture_engine.release())
-                    os_ctl.release_all()
-                elif command == VoiceCommand.VOICE_ACTIVATE:
-                    os_ctl.enabled = True
-                system_router.adopt_volume_baseline(gate.state.volume_baseline)
-                gate.handle_voice(command)
-                os_ctl._note(f"VOICE {command.value}")
-                if command == VoiceCommand.VOICE_DEACTIVATE:
-                    try:
-                        system_router.rollback_volume()
-                    except Exception as exc:
-                        os_ctl._record(exc)
+            apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
 
             observations = tracker.process(rgb, (w, h))
             assigned = role_assigner.assign(observations, (w, h))
@@ -1409,7 +1423,7 @@ def main() -> None:
                 os_ctl.live,
                 assigned=assigned,
                 armed=gate_state.armed,
-                action_log=list(os_ctl.recent_actions),
+                action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
             )
             ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok_enc:
