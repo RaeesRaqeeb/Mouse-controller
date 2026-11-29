@@ -1017,9 +1017,8 @@ GESTURE_GUIDE = """
   <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Super+Tab</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
-<div class="am-foot">Starts <b>DISARMED</b>. Use sidebar Arm / Disarm. Voice is UI-arm plus
-<code>parse_voice_command</code> (no microphone thread). HUD follows the two-hand action stream.
-Shaka lock stays until Disarm.</div>
+<div class="am-foot">Starts <b>DISARMED</b> until you say <b>wake</b> or press Arm.
+The mic only transcribes while you are speaking. HUD follows the two-hand action stream.</div>
 """
 
 _IMAGE_MODE: dict = {}
@@ -1139,7 +1138,7 @@ def main() -> None:
     with st.sidebar:
         st.markdown("## 🖐️ Controls")
         run_camera = st.toggle("Start / Stop Camera", value=True)
-        os_enabled = st.toggle("Enable Live OS Cursor Control", value=True)
+        os_enabled = st.toggle("Enable Live OS Cursor Control", value=False)
 
         if not os_ctl.available:
             st.error(
@@ -1163,8 +1162,8 @@ def main() -> None:
         if not gate.state.armed:
             st.warning("DISARMED — turn on **Enable Live OS Cursor Control** (or Arm) or nothing is sent to the mouse.")
         st.caption(
-            "Live OS toggle arms the gate. Voice is still a parse stub. "
-            "Right hand = mouse; left hand = system (OK / peace / shaka). Show both hands to assign both roles."
+            "Say **wake** / **wake up buddy** to arm, **sleep** / **sleep time buddy** to disarm. "
+            "The mic stays quiet until you speak. Right hand = mouse; left hand = system."
         )
         arm_col, disarm_col = st.columns(2)
         if arm_col.button("Arm controls"):
@@ -1179,6 +1178,9 @@ def main() -> None:
             except Exception as exc:
                 os_ctl._record(exc)
         st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
+        st.caption(f"Mic: {voice.status}" + (f" · last “{voice.last_heard}”" if voice.last_heard else ""))
+        if voice.last_error:
+            st.warning(voice.last_error)
         st.caption(f"Pointer backend: **{os_ctl.scroll_backend}**")
         with st.expander("OS input log"):
             st.caption(str(OS_CONTROL_LOG))
@@ -1337,10 +1339,14 @@ def main() -> None:
             now = time.perf_counter()
             for command in voice.poll():
                 if command == VoiceCommand.VOICE_DEACTIVATE:
+                    os_ctl.enabled = False
                     os_ctl.execute(gesture_engine.release())
                     os_ctl.release_all()
+                elif command == VoiceCommand.VOICE_ACTIVATE:
+                    os_ctl.enabled = True
                 system_router.adopt_volume_baseline(gate.state.volume_baseline)
                 gate.handle_voice(command)
+                os_ctl._note(f"VOICE {command.value}")
                 if command == VoiceCommand.VOICE_DEACTIVATE:
                     try:
                         system_router.rollback_volume()
