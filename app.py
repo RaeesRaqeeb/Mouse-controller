@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import platform
 import queue
+import shutil
 import ssl
 import struct
 import subprocess
@@ -182,6 +183,9 @@ class OSController:
         self._scroll_accum = 0.0
         self._quartz = None
         self.scroll_backend = "none"
+        self._ydotool = False
+        self._ydotool_pos: Optional[Tuple[int, int]] = None
+        self._ydotoold_proc = None
         try:
             prepare_linux_display()
             import pyautogui
@@ -193,6 +197,8 @@ class OSController:
             self._pg = pyautogui
             self.available = True
             self.scroll_backend = "pyautogui"
+            if sys.platform.startswith("linux") and self._ensure_ydotool():
+                self.scroll_backend = "ydotool"
         except Exception as exc:  # no display, missing permissions, missing package...
             self.import_error = f"{type(exc).__name__}: {exc}"
         if self.available and sys.platform == "darwin":
@@ -212,6 +218,62 @@ class OSController:
         self.error_count += 1
         self.last_error = f"{type(exc).__name__}: {exc}"
 
+    def _ensure_ydotool(self) -> bool:
+        if self._ydotool:
+            return True
+        ydotool = shutil.which("ydotool")
+        if not ydotool:
+            return False
+        os.environ.setdefault("YDOTOOL_SOCKET", "/tmp/.ydotool_socket")
+        if self._ydotool_ping(ydotool):
+            self._ydotool = True
+            return True
+        daemon = shutil.which("ydotoold") or str(Path.home() / ".local/bin/ydotoold")
+        if not Path(daemon).is_file():
+            return False
+        try:
+            self._ydotoold_proc = subprocess.Popen(
+                [daemon],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.35)
+        except Exception:
+            return False
+        if self._ydotool_ping(ydotool):
+            self._ydotool = True
+            return True
+        return False
+
+    @staticmethod
+    def _ydotool_ping(binary: str) -> bool:
+        try:
+            r = subprocess.run(
+                [binary, "mousemove", "--delay", "0", "--", "0", "0"],
+                capture_output=True,
+                timeout=1.5,
+                check=False,
+            )
+            return r.returncode == 0 and b"backend unavailable" not in (r.stderr or b"")
+        except Exception:
+            return False
+
+    def _ydotool_run(self, args: List[str]) -> None:
+        subprocess.run(["ydotool", *args], check=True, timeout=1.5, capture_output=True)
+
+    def _move_pointer(self, x: int, y: int) -> None:
+        if self._ydotool:
+            if self._ydotool_pos is None:
+                self._ydotool_run(["mousemove", "--delay", "0", "--", "-20000", "-20000"])
+                self._ydotool_pos = (0, 0)
+            dx = int(x) - self._ydotool_pos[0]
+            dy = int(y) - self._ydotool_pos[1]
+            if dx or dy:
+                self._ydotool_run(["mousemove", "--delay", "0", "--", str(dx), str(dy)])
+                self._ydotool_pos = (int(x), int(y))
+            return
+        self._pg.moveTo(x, y)
+
     def execute(self, actions: List[Action]) -> None:
         if not self.available:
             return
@@ -225,27 +287,43 @@ class OSController:
                     pos = (a.x, a.y)
                     if pos == self._last_pos:
                         continue
-                    if self.mouse_held:
-                        # posts real drag events (needed on macOS)
+                    if self.mouse_held and not self._ydotool:
                         try:
                             pg.dragTo(a.x, a.y, duration=0, button="left", mouseDownUp=False)
-                        except TypeError:  # very old pyautogui without mouseDownUp
+                        except TypeError:
                             pg.moveTo(a.x, a.y)
                     else:
-                        pg.moveTo(a.x, a.y)
+                        self._move_pointer(int(a.x or 0), int(a.y or 0))
                     self._last_pos = pos
                 elif a.type == ActionType.CLICK:
-                    pg.click(a.x, a.y)
+                    if self._ydotool:
+                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.click(a.x, a.y)
                 elif a.type == ActionType.MOUSE_DOWN:
-                    pg.mouseDown(a.x, a.y, button="left")
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._ydotool:
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.mouseDown(a.x, a.y, button="left")
                     self.mouse_held = True
                 elif a.type == ActionType.MOUSE_UP:
-                    pg.mouseUp(a.x, a.y, button="left")
+                    if not self._ydotool:
+                        pg.mouseUp(a.x, a.y, button="left")
                     self.mouse_held = False
                 elif a.type == ActionType.RIGHT_CLICK:
-                    pg.rightClick(a.x, a.y)
+                    if self._ydotool:
+                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                        self._ydotool_run(["click", "--delay", "0", "2"])
+                    else:
+                        pg.rightClick(a.x, a.y)
                 elif a.type == ActionType.MIDDLE_CLICK:
-                    pg.middleClick(a.x, a.y)
+                    if self._ydotool:
+                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                        self._ydotool_run(["click", "--delay", "0", "3"])
+                    else:
+                        pg.middleClick(a.x, a.y)
                 elif a.type == ActionType.SCROLL:
                     self._scroll(float(a.amount))
             except Exception as exc:

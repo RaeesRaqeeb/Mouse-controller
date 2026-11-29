@@ -4,16 +4,26 @@ from linux_system_router import LinuxSystemRouter
 from two_hand_gestures import SystemAction, SystemActionType
 
 
+def _which_pactl(cmd: str):
+    return "/usr/bin/pactl" if cmd == "pactl" else None
+
+
+def _which_wpctl(cmd: str):
+    return "/usr/bin/wpctl" if cmd == "wpctl" else None
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
-def test_launcher_toggle_uses_super_key(mock_run):
+def test_launcher_toggle_uses_super_key(mock_run, _which):
     router = LinuxSystemRouter()
     router.execute([SystemAction(SystemActionType.TOGGLE_LAUNCHER)])
     mock_run.assert_called_once_with(["xdotool", "key", "Super_L"], check=True)
 
 
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
 @patch("linux_system_router.subprocess.check_output")
-def test_set_volume_and_rollback(mock_output, mock_run):
+def test_set_volume_and_rollback(mock_output, mock_run, _which):
     mock_output.return_value = b"35%\n"
     router = LinuxSystemRouter()
     baseline = router.current_volume_percent()
@@ -23,9 +33,10 @@ def test_set_volume_and_rollback(mock_output, mock_run):
     assert mock_run.call_args_list[-1].args[0] == ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "35%"]
 
 
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
 @patch("linux_system_router.subprocess.check_output")
-def test_set_volume_captures_current_percent_as_baseline(mock_output, mock_run):
+def test_set_volume_captures_current_percent_as_baseline(mock_output, mock_run, _which):
     mock_output.return_value = "Volume: front-left: 22937 / 35% / -13.00 dB"
     router = LinuxSystemRouter()
     router.execute([SystemAction(SystemActionType.SET_VOLUME, 52.0)])
@@ -33,8 +44,9 @@ def test_set_volume_captures_current_percent_as_baseline(mock_output, mock_run):
     mock_run.assert_called_with(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "52%"], check=True)
 
 
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
-def test_adopt_gate_baseline_before_set_volume(mock_run):
+def test_adopt_gate_baseline_before_set_volume(mock_run, _which):
     router = LinuxSystemRouter()
     router.adopt_volume_baseline(22)
     router.execute([SystemAction(SystemActionType.SET_VOLUME, 80.0)])
@@ -43,10 +55,24 @@ def test_adopt_gate_baseline_before_set_volume(mock_run):
     assert mock_run.call_args_list[-1].args[0] == ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "22%"]
 
 
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
 @patch("linux_system_router.subprocess.check_output")
-def test_current_volume_parses_pactl_percent(mock_output, mock_run):
+def test_current_volume_parses_pactl_percent(mock_output, mock_run, _which):
     mock_output.return_value = "Volume: front-left: 39321 / 60% / -13.00 dB"
     router = LinuxSystemRouter()
     assert router.current_volume_percent() == 60
 
+
+@patch("linux_system_router.shutil.which", side_effect=_which_wpctl)
+@patch("linux_system_router.subprocess.run")
+@patch("linux_system_router.subprocess.check_output")
+def test_wpctl_volume_roundtrip(mock_output, mock_run, _which):
+    mock_output.return_value = "Volume: 0.40\n"
+    router = LinuxSystemRouter()
+    assert router.current_volume_percent() == 40
+    router.execute([SystemAction(SystemActionType.SET_VOLUME, 55.0)])
+    mock_run.assert_called_with(
+        ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.55"],
+        check=True,
+    )
