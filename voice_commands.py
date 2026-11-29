@@ -106,6 +106,8 @@ class VoiceCommandListener:
         alive = self._thread is not None and self._thread.is_alive()
         if self._running and alive:
             return
+        self.status = "starting mic"
+        self.last_error = None
         self._running = True
         self._thread = threading.Thread(target=self._mic_loop, name="air-mouse-mic", daemon=True)
         self._thread.start()

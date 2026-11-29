@@ -1099,6 +1099,12 @@ def telemetry_card(out: GestureOutput, cfg: GestureConfig, screen: Tuple[int, in
 </div>"""
 
 
+def mic_banner(voice: VoiceCommandListener) -> str:
+    extra = f" · last “{voice.last_heard}”" if voice.last_heard else ""
+    err = f" · {voice.last_error}" if voice.last_error else ""
+    return f"Mic: {voice.status}{extra}{err}"
+
+
 def apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine) -> None:
     """Arm/disarm from the mic queue and keep the Live OS toggle in sync."""
     for command in voice.poll():
@@ -1146,6 +1152,10 @@ def main() -> None:
     system_router: LinuxSystemRouter = get_state("system_router", LinuxSystemRouter)
     voice: VoiceCommandListener = get_state("voice_listener", VoiceCommandListener)
     voice.start()
+    for _ in range(30):
+        if voice.status not in {"idle", "starting mic"} or voice.last_error:
+            break
+        time.sleep(0.05)
     if "os_enabled" not in st.session_state:
         st.session_state["os_enabled"] = False
     apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
@@ -1160,10 +1170,8 @@ def main() -> None:
         st.markdown("## 🖐️ Controls")
         run_camera = st.toggle("Start / Stop Camera", value=True)
         os_enabled = st.toggle("Enable Live OS Cursor Control", key="os_enabled")
-        st.info(
-            f"Mic: {voice.status}"
-            + (f" · last “{voice.last_heard}”" if voice.last_heard else "")
-        )
+        mic_ph = st.empty()
+        mic_ph.info(mic_banner(voice))
 
         if not os_ctl.available:
             st.error(
@@ -1432,6 +1440,7 @@ def main() -> None:
                 hud.send(hud_frame(view, out))
 
             if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
+                mic_ph.info(mic_banner(voice))
                 metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
                 tele_ph.markdown(
                     telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
