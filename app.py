@@ -16,6 +16,7 @@ import os
 import platform
 import queue
 import shutil
+from collections import deque
 from datetime import datetime
 import ssl
 import struct
@@ -198,7 +199,9 @@ class OSController:
         self._ydotool_pos: Optional[Tuple[int, int]] = None
         self._ydotoold_proc = None
         self._uinput = None
+        self._e = None
         self._move_count = 0
+        self.recent_actions: deque[str] = deque(maxlen=8)
         try:
             prepare_linux_display()
             import pyautogui
@@ -248,7 +251,7 @@ class OSController:
         try:
             self._uinput = UInput(
                 events={
-                    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE, e.BTN_TOUCH, e.BTN_TOOL_FINGER],
+                    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
                     e.EV_ABS: [
                         (e.ABS_X, AbsInfo(value=0, min=0, max=max(1, w - 1), fuzz=0, flat=0, resolution=100)),
                         (e.ABS_Y, AbsInfo(value=0, min=0, max=max(1, h - 1), fuzz=0, flat=0, resolution=100)),
@@ -258,7 +261,7 @@ class OSController:
                 name="Air Mouse",
                 vendor=0x0001,
                 product=0x0001,
-                input_props=[e.INPUT_PROP_DIRECT],
+                input_props=[e.INPUT_PROP_POINTER],
             )
             self._e = e
             return True
@@ -310,6 +313,19 @@ class OSController:
     def _ydotool_run(self, args: List[str]) -> None:
         subprocess.run(["ydotool", *args], check=True, timeout=1.5, capture_output=True)
 
+    def _note(self, message: str) -> None:
+        self.recent_actions.appendleft(message)
+        os_log(message)
+
+    def _uinput_button(self, code: int, down: bool) -> None:
+        self._uinput.write(self._e.EV_KEY, code, 1 if down else 0)
+        self._uinput.syn()
+
+    def _uinput_click(self, code: int) -> None:
+        self._uinput_button(code, True)
+        time.sleep(0.02)
+        self._uinput_button(code, False)
+
     def _move_pointer(self, x: int, y: int) -> None:
         x, y = int(x), int(y)
         w, h = self.screen_size
@@ -320,8 +336,6 @@ class OSController:
             e = self._e
             self._uinput.write(e.EV_ABS, e.ABS_X, x)
             self._uinput.write(e.EV_ABS, e.ABS_Y, y)
-            self._uinput.write(e.EV_KEY, e.BTN_TOOL_FINGER, 1)
-            self._uinput.write(e.EV_KEY, e.BTN_TOUCH, 1)
             self._uinput.syn()
             if self._move_count <= 5 or self._move_count % 30 == 0:
                 os_log(f"uinput abs move #{self._move_count} -> ({x},{y})")
@@ -363,36 +377,52 @@ class OSController:
                         self._move_pointer(int(a.x or 0), int(a.y or 0))
                     self._last_pos = pos
                 elif a.type == ActionType.CLICK:
-                    if self._ydotool:
-                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_LEFT)
+                    elif self._ydotool:
                         self._ydotool_run(["click", "--delay", "0", "1"])
                     else:
                         pg.click(a.x, a.y)
+                    self._note(f"LEFT_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_DOWN:
                     self._move_pointer(int(a.x or 0), int(a.y or 0))
-                    if self._ydotool:
+                    if self._uinput is not None:
+                        self._uinput_button(self._e.BTN_LEFT, True)
+                    elif self._ydotool:
                         self._ydotool_run(["click", "--delay", "0", "1"])
                     else:
                         pg.mouseDown(a.x, a.y, button="left")
                     self.mouse_held = True
+                    self._note(f"MOUSE_DOWN @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_UP:
-                    if not self._ydotool:
+                    if self._uinput is not None:
+                        self._uinput_button(self._e.BTN_LEFT, False)
+                    elif not self._ydotool:
                         pg.mouseUp(a.x, a.y, button="left")
                     self.mouse_held = False
+                    self._note("MOUSE_UP")
                 elif a.type == ActionType.RIGHT_CLICK:
-                    if self._ydotool:
-                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_RIGHT)
+                    elif self._ydotool:
                         self._ydotool_run(["click", "--delay", "0", "2"])
                     else:
                         pg.rightClick(a.x, a.y)
+                    self._note(f"RIGHT_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.MIDDLE_CLICK:
-                    if self._ydotool:
-                        self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_MIDDLE)
+                    elif self._ydotool:
                         self._ydotool_run(["click", "--delay", "0", "3"])
                     else:
                         pg.middleClick(a.x, a.y)
+                    self._note(f"MIDDLE_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.SCROLL:
                     self._scroll(float(a.amount))
+                    self._note(f"SCROLL {a.amount:.3f}")
             except Exception as exc:
                 if a.type == ActionType.MOUSE_UP:
                     self.mouse_held = False
@@ -416,7 +446,11 @@ class OSController:
         self._scroll_accum += lines * per_line
         n = int(self._scroll_accum)
         if n:
-            self._pg.scroll(n)
+            if self._uinput is not None:
+                self._uinput.write(self._e.EV_REL, self._e.REL_WHEEL, n)
+                self._uinput.syn()
+            else:
+                self._pg.scroll(n)
             self._scroll_accum -= n
 
     def release_all(self) -> None:
@@ -883,6 +917,7 @@ def render_frame(
     os_live: bool,
     assigned=None,
     armed: bool = False,
+    action_log: Optional[List[str]] = None,
 ) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
     draw_roi(frame, out.roi_px, out_of_box)
@@ -901,6 +936,11 @@ def render_frame(
     if lm_px is not None:
         draw_cursor_indicator(frame, out)
     draw_top_bar(frame, out.state, fps, os_live, armed=armed)
+    if action_log:
+        y = 58
+        for line in list(action_log)[:6]:
+            _text(frame, line[:72], (14, y), 0.48, (180, 255, 180), 1)
+            y += 18
     if out_of_box:
         h, w = frame.shape[:2]
         msg = "OUT OF BOX - cursor frozen, move your hand back inside"
@@ -1301,6 +1341,8 @@ def main() -> None:
             try:
                 system_router.adopt_volume_baseline(gate_state.volume_baseline)
                 system_router.execute(system_actions)
+                for sa in system_actions:
+                    os_ctl._note(f"SYSTEM {sa.type.value}" + (f"={sa.value:.0f}" if sa.value is not None else ""))
             except Exception as exc:
                 os_ctl._record(exc)
             if system_router.volume_baseline is not None:
@@ -1322,7 +1364,14 @@ def main() -> None:
             st.session_state["fps"] = fps
 
             view = render_frame(
-                frame, out, lm_px, fps, os_ctl.live, assigned=assigned, armed=gate_state.armed
+                frame,
+                out,
+                lm_px,
+                fps,
+                os_ctl.live,
+                assigned=assigned,
+                armed=gate_state.armed,
+                action_log=list(os_ctl.recent_actions),
             )
             ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok_enc:

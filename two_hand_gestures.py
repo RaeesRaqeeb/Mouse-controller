@@ -90,6 +90,9 @@ _POSE_FSM = {
 
 _PALM_POINTS = (0, 5, 9, 13, 17)
 _DISCRETE_COOLDOWN_S = 0.60
+_POINTER_FREEZE_POSES = frozenset(
+    {"pinch", "drag_start", "drag_hold", "right_click", "middle_click"}
+)
 
 
 class TwoHandGestureEngine:
@@ -257,17 +260,29 @@ class TwoHandGestureEngine:
             return [], debug, feat
         return [], debug, feat
 
-    def _map_pointer(self, hand: HandObservation, timestamp: float, frame_w: int, frame_h: int) -> tuple[int, int, tuple[int, int], bool]:
+    def _palm_anchor(self, lm: np.ndarray) -> tuple[float, float]:
+        pts = lm[list(_PALM_POINTS)]
+        return float(pts[:, 0].mean()), float(pts[:, 1].mean())
+
+    def _map_pointer(
+        self,
+        hand: HandObservation,
+        timestamp: float,
+        frame_w: int,
+        frame_h: int,
+        freeze: bool = False,
+    ) -> tuple[int, int, tuple[int, int], bool]:
         lm = hand.landmarks_px
-        tip = (float(lm[INDEX_TIP, 0]), float(lm[INDEX_TIP, 1]))
-        mx, my = self._mapper.map_to_screen(tip[0], tip[1], frame_w, frame_h)
-        fx = self._fx(mx, timestamp)
-        fy = self._fy(my, timestamp)
-        self._cursor = self._mapper._clamp(fx, fy)
-        in_box = self._mapper.tip_in_box(tip[0], tip[1], frame_w, frame_h) and not self._mapper.hand_cut_off(
+        palm = self._palm_anchor(lm)
+        if not freeze:
+            mx, my = self._mapper.map_to_screen(palm[0], palm[1], frame_w, frame_h)
+            fx = self._fx(mx, timestamp)
+            fy = self._fy(my, timestamp)
+            self._cursor = self._mapper._clamp(fx, fy)
+        in_box = self._mapper.tip_in_box(palm[0], palm[1], frame_w, frame_h) and not self._mapper.hand_cut_off(
             lm, frame_w, frame_h
         )
-        return self._cursor, (int(round(tip[0])), int(round(tip[1]))), in_box
+        return self._cursor, (int(round(palm[0])), int(round(palm[1]))), in_box
 
     def _scroll_amount(self, lm: np.ndarray, feat: HandFeatures, timestamp: float) -> float:
         palm_y = self._fscroll(float(lm[_PALM_POINTS, 1].mean()), timestamp)
@@ -292,14 +307,15 @@ class TwoHandGestureEngine:
         left_feat: HandFeatures | None,
     ) -> TwoHandFrameOutput:
         frame_w, frame_h = frame_size
-        cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h)
-        roi = self._mapper.roi(frame_w, frame_h)
         feat = extract_features(hand.landmarks_px, self._right_detector if owner == "right" else self._left_detector)
         use_right_poses = owner == "right"
         pose = self._forced_right_pose if use_right_poses else "open"
         if use_right_poses and self._forced_right_pose is None:
             pose = self._classify_right(feat, hand.landmarks_px)
         self._right_pose = pose if use_right_poses else self._right_pose
+        freeze = use_right_poses and pose in _POINTER_FREEZE_POSES
+        cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h, freeze=freeze)
+        roi = self._mapper.roi(frame_w, frame_h)
 
         mouse: list[Action] = []
         if use_right_poses and pose == "fist":

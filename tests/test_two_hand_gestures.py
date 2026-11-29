@@ -141,8 +141,9 @@ def test_preferred_left_owner_moves_from_left_landmarks():
     moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
     assert moves
     mapper = GestureEngine(SCREEN)
-    tip = left.landmarks_px[8]
-    sx, sy = mapper.map_to_screen(float(tip[0]), float(tip[1]), *FRAME)
+    palm = left.landmarks_px[[0, 5, 9, 13, 17]]
+    ax, ay = float(palm[:, 0].mean()), float(palm[:, 1].mean())
+    sx, sy = mapper.map_to_screen(ax, ay, *FRAME)
     assert abs(moves[0].x - sx) < 3
     assert abs(moves[0].y - sy) < 3
     assert moves[0].x != int(left.landmarks_px[0, 0])
@@ -173,6 +174,18 @@ def test_right_open_hand_moves_cursor():
     out = engine.process(AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]), 0.0, frame_size=FRAME)
     assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
     assert out.pointer_owner == "right"
+
+
+def test_pointer_maps_palm_not_index_tip():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    hand = _pose_obs("right", "open", center=(640.0, 400.0))
+    out = engine.process(AssignedHands(left=None, right=hand, rejected=[]), 0.0, frame_size=FRAME)
+    moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
+    mapper = GestureEngine(SCREEN)
+    tip = hand.landmarks_px[8]
+    sx, sy = mapper.map_to_screen(float(tip[0]), float(tip[1]), *FRAME)
+    assert moves
+    assert abs(moves[0].x - sx) > 2 or abs(moves[0].y - sy) > 2
 
 
 def test_open_hand_move_uses_roi_screen_mapping_not_wrist_pixels():
