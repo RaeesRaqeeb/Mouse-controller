@@ -709,7 +709,7 @@ def draw_cursor_indicator(frame: np.ndarray, out: GestureOutput) -> None:
         cv2.ellipse(frame, out.tip_px, (24, 24), -90, 0, 360 * out.hold_progress, RED, 3, cv2.LINE_AA)
 
 
-def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool) -> None:
+def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool, armed: bool = False) -> None:
     h, w = frame.shape[:2]
     bar_h = 42
     region = frame[0:bar_h, :]
@@ -720,6 +720,8 @@ def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool) 
     _text(frame, state.value, (128, 28), 0.66, (b, g, r), 2)
     os_txt, os_col = ("OS: LIVE", (90, 230, 90)) if os_live else ("OS: PAUSED", AMBER)
     _text(frame, os_txt, (w - 300, 28), 0.58, os_col, 1)
+    arm_txt, arm_col = ("ARMED", (90, 230, 90)) if armed else ("DISARMED", AMBER)
+    _text(frame, arm_txt, (w - 430, 28), 0.58, arm_col, 1)
     _text(frame, f"FPS: {fps:5.1f}", (w - 140, 28), 0.62, (255, 255, 255), 2)
 
 
@@ -730,6 +732,7 @@ def render_frame(
     fps: float,
     os_live: bool,
     assigned=None,
+    armed: bool = False,
 ) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
     draw_roi(frame, out.roi_px, out_of_box)
@@ -747,7 +750,7 @@ def render_frame(
         draw_skeleton(frame, lm_px, out.features.fingers if out.features else None)
     if lm_px is not None:
         draw_cursor_indicator(frame, out)
-    draw_top_bar(frame, out.state, fps, os_live)
+    draw_top_bar(frame, out.state, fps, os_live, armed=armed)
     if out_of_box:
         h, w = frame.shape[:2]
         msg = "OUT OF BOX - cursor frozen, move your hand back inside"
@@ -948,10 +951,10 @@ def main() -> None:
 
         st.markdown("### Arming")
         if not gate.state.armed:
-            st.warning("DISARMED — detected poses do not move the cursor or run Super/volume until you Arm.")
+            st.warning("DISARMED — turn on **Enable Live OS Cursor Control** (or Arm) or nothing is sent to the mouse.")
         st.caption(
-            "Voice listener is a queue stub (no microphone). Arm here, or enqueue "
-            "`Wake up buddy` / `sleep time buddy` for poll()."
+            "Live OS toggle arms the gate. Voice is still a parse stub. "
+            "Right hand = mouse; left hand = system (OK / peace / shaka). Show both hands to assign both roles."
         )
         arm_col, disarm_col = st.columns(2)
         if arm_col.button("Arm controls"):
@@ -987,6 +990,13 @@ def main() -> None:
             st.caption(f"Python {platform.python_version()} · {platform.system()} {platform.machine()}")
 
     os_ctl.enabled = os_enabled
+    if os_enabled and os_ctl.available:
+        if not gate.state.armed:
+            gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    elif gate.state.armed:
+        os_ctl.execute(gesture_engine.release())
+        os_ctl.release_all()
+        gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
     sounds.enabled = sound_on
     engine.set_screen_size(os_ctl.screen_size)
     gesture_engine.screen_size = os_ctl.screen_size
@@ -1154,7 +1164,9 @@ def main() -> None:
                 fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
             st.session_state["fps"] = fps
 
-            view = render_frame(frame, out, lm_px, fps, os_ctl.live, assigned=assigned)
+            view = render_frame(
+                frame, out, lm_px, fps, os_ctl.live, assigned=assigned, armed=gate_state.armed
+            )
             ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok_enc:
                 show_image(frame_ph, jpeg.tobytes())
