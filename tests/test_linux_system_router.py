@@ -16,8 +16,20 @@ def _which_wpctl(cmd: str):
 @patch("linux_system_router.subprocess.run")
 def test_launcher_toggle_uses_super_key(mock_run, _which):
     router = LinuxSystemRouter()
+    router._key_ui = None
     router.execute([SystemAction(SystemActionType.TOGGLE_LAUNCHER)])
     mock_run.assert_called_once_with(["xdotool", "key", "Super_L"], check=True)
+
+
+def test_launcher_toggle_prefers_uinput_when_available():
+    router = LinuxSystemRouter()
+    router._key_ui = object()
+    router._e = object()
+    with patch.object(LinuxSystemRouter, "_emit_uinput_super", return_value=True) as emit:
+        with patch("linux_system_router.subprocess.run") as mock_run:
+            router.execute([SystemAction(SystemActionType.TOGGLE_LAUNCHER)])
+    emit.assert_called_once_with(False)
+    mock_run.assert_not_called()
 
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)

@@ -20,7 +20,7 @@ def test_launcher_mode_transfers_pointer_to_left_hand():
     )
     _, system_actions, state = gate.route(frame)
     assert state.launcher_mode is True
-    assert state.pointer_owner == "left"
+    assert state.pointer_owner == "right"
     assert system_actions[0].type == SystemActionType.TOGGLE_LAUNCHER
 
 
@@ -50,31 +50,7 @@ def test_toggle_volume_unlock_sets_flag():
     assert state.volume_unlocked is True
 
 
-def test_launcher_mode_does_not_forward_right_hand_mouse_move():
-    gate = ControlGate()
-    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
-    gate.route(
-        TwoHandFrameOutput(
-            mouse_actions=[],
-            system_actions=[SystemAction(SystemActionType.TOGGLE_LAUNCHER)],
-            pointer_owner="right",
-            debug_state={},
-        )
-    )
-    mouse_actions, _, state = gate.route(
-        TwoHandFrameOutput(
-            mouse_actions=[Action(ActionType.MOVE, 100, 100)],
-            system_actions=[],
-            pointer_owner="right",
-            debug_state={},
-        )
-    )
-    assert state.launcher_mode is True
-    assert state.pointer_owner == "left"
-    assert mouse_actions == []
-
-
-def test_launcher_mode_forwards_left_hand_mouse_move():
+def test_launcher_mode_still_forwards_right_hand_mouse():
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
     gate.route(
@@ -89,7 +65,7 @@ def test_launcher_mode_forwards_left_hand_mouse_move():
         TwoHandFrameOutput(
             mouse_actions=[Action(ActionType.MOVE, 200, 200)],
             system_actions=[],
-            pointer_owner="left",
+            pointer_owner="right",
             debug_state={},
         )
     )

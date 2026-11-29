@@ -85,7 +85,7 @@ _POSE_FSM = {
     "peace": FSMState.IDLE,
     "shaka": FSMState.CLUTCH,
     "workspace": FSMState.IDLE,
-    "volume_set": FSMState.TRACKING,
+    "volume_set": FSMState.IDLE,
 }
 
 _PALM_POINTS = (0, 5, 9, 13, 17)
@@ -399,32 +399,17 @@ class TwoHandGestureEngine:
         events: list[GestureEvent] = []
         has_pointer = False
 
-        if pointer_owner == "left":
-            if assigned.left is None:
-                if self._had_pointer:
-                    events.append(GestureEvent.HAND_LOST)
-                self._had_pointer = False
-                return TwoHandFrameOutput(
-                    system_actions=left_actions,
-                    pointer_owner="left",
-                    debug_state=left_debug,
-                    cursor=self._cursor,
-                    roi_px=roi,
-                    overlay_state=FSMState.NO_HAND,
-                    events=events,
-                    features=left_feat,
-                )
-            has_pointer = True
-            out = self._pointer_mouse(assigned.left, timestamp, "left", left_actions, left_debug, frame_size, left_feat)
-        elif assigned.right is None:
-            owner: Literal["right", "left", "none"] = "left" if assigned.left is not None else "none"
+        # The left hand never drives the pointer — only system poses (OK / peace / shaka).
+        if assigned.right is None:
             if self._had_pointer:
                 events.append(GestureEvent.HAND_LOST)
             self._had_pointer = False
-            overlay = FSMState.IDLE if assigned.left is not None else FSMState.NO_HAND
+            overlay = FSMState.NO_HAND
+            if assigned.left is not None:
+                overlay = _POSE_FSM.get(self._left_pose, FSMState.IDLE)
             return TwoHandFrameOutput(
                 system_actions=left_actions,
-                pointer_owner=owner,
+                pointer_owner="none",
                 debug_state=left_debug,
                 cursor=self._cursor,
                 roi_px=roi,
@@ -432,9 +417,8 @@ class TwoHandGestureEngine:
                 events=events,
                 features=left_feat,
             )
-        else:
-            has_pointer = True
-            out = self._pointer_mouse(assigned.right, timestamp, "right", left_actions, left_debug, frame_size, left_feat)
+        has_pointer = True
+        out = self._pointer_mouse(assigned.right, timestamp, "right", left_actions, left_debug, frame_size, left_feat)
 
         if has_pointer and not self._had_pointer:
             events.append(GestureEvent.HAND_FOUND)

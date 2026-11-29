@@ -43,7 +43,7 @@ class ControlGate:
         outbound = list(inbound)
         if any(a.type == SystemActionType.TOGGLE_LAUNCHER for a in inbound):
             self.state.launcher_mode = not self.state.launcher_mode
-            self.state.pointer_owner = "left" if self.state.launcher_mode else "right"
+            self.state.pointer_owner = "right"
         for action in inbound:
             if action.type == SystemActionType.LOCK_ALL_CONTROLS:
                 self.state.controls_locked = True
@@ -61,9 +61,5 @@ class ControlGate:
         if self.state.controls_locked:
             return [], [], self.state
 
-        mouse_actions = list(frame.mouse_actions)
-        if self.state.launcher_mode:
-            self.state.pointer_owner = "left"
-            if frame.pointer_owner != "left":
-                mouse_actions = []
-        return mouse_actions, outbound, self.state
+        self.state.pointer_owner = "right"
+        return list(frame.mouse_actions), outbound, self.state

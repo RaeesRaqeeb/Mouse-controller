@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 
 from two_hand_gestures import SystemAction, SystemActionType
 
@@ -9,6 +10,18 @@ from two_hand_gestures import SystemAction, SystemActionType
 class LinuxSystemRouter:
     def __init__(self) -> None:
         self._volume_baseline: int | None = None
+        self._key_ui = None
+        self._e = None
+        try:
+            from evdev import UInput, ecodes as e
+
+            self._key_ui = UInput(
+                events={e.EV_KEY: [e.KEY_LEFTMETA, e.KEY_TAB]},
+                name="Air Mouse Keys",
+            )
+            self._e = e
+        except Exception:
+            self._key_ui = None
 
     @property
     def volume_baseline(self) -> int | None:
@@ -65,12 +78,34 @@ class LinuxSystemRouter:
         subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%"], check=True)
 
     def _press_super(self, with_tab: bool = False) -> None:
+        if self._emit_uinput_super(with_tab):
+            return
         if shutil.which("ydotool"):
             seq = "super+tab" if with_tab else "super"
-            subprocess.run(["ydotool", "key", "--delay", "0", seq], check=True)
+            subprocess.run(
+                ["ydotool", "key", "--delay", "0", seq],
+                check=True,
+                capture_output=True,
+            )
             return
         combo = "Super_L+Tab" if with_tab else "Super_L"
         subprocess.run(["xdotool", "key", combo], check=True)
+
+    def _emit_uinput_super(self, with_tab: bool) -> bool:
+        if self._key_ui is None or self._e is None:
+            return False
+        e = self._e
+        self._key_ui.write(e.EV_KEY, e.KEY_LEFTMETA, 1)
+        if with_tab:
+            self._key_ui.write(e.EV_KEY, e.KEY_TAB, 1)
+            self._key_ui.syn()
+            time.sleep(0.03)
+            self._key_ui.write(e.EV_KEY, e.KEY_TAB, 0)
+        self._key_ui.syn()
+        time.sleep(0.03)
+        self._key_ui.write(e.EV_KEY, e.KEY_LEFTMETA, 0)
+        self._key_ui.syn()
+        return True
 
     def execute(self, actions: list[SystemAction]) -> None:
         for action in actions:

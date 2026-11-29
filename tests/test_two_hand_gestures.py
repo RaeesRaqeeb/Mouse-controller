@@ -127,38 +127,45 @@ def test_left_workspace_emits_workspace_switch():
     assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
 
 
-def test_preferred_left_owner_moves_from_left_landmarks():
+def test_left_hand_never_moves_the_cursor():
     engine = TwoHandGestureEngine(screen_size=SCREEN)
     left = _pose_obs("left", "open", center=(400.0, 360.0))
     right = _pose_obs("right", "open", center=(900.0, 400.0))
-    out = engine.process(
-        AssignedHands(left=left, right=right, rejected=[]),
+    left_only = engine.process(
+        AssignedHands(left=left, right=None, rejected=[]),
         0.0,
         pointer_owner="left",
         frame_size=FRAME,
     )
-    assert out.pointer_owner == "left"
-    moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
+    assert left_only.mouse_actions == []
+    assert left_only.pointer_owner == "none"
+    both = engine.process(
+        AssignedHands(left=left, right=right, rejected=[]),
+        0.1,
+        pointer_owner="left",
+        frame_size=FRAME,
+    )
+    moves = [a for a in both.mouse_actions if a.type == ActionType.MOVE]
     assert moves
     mapper = GestureEngine(SCREEN)
-    palm = left.landmarks_px[[0, 5, 9, 13, 17]]
+    palm = right.landmarks_px[[0, 5, 9, 13, 17]]
     ax, ay = float(palm[:, 0].mean()), float(palm[:, 1].mean())
     sx, sy = mapper.map_to_screen(ax, ay, *FRAME)
     assert abs(moves[0].x - sx) < 3
     assert abs(moves[0].y - sy) < 3
-    assert moves[0].x != int(left.landmarks_px[0, 0])
 
 
-def test_preferred_left_owner_without_left_emits_no_mouse():
-    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
-    right = _obs("right", 0.80, 0.70)
+def test_right_hand_still_moves_when_left_owner_requested():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    right = _pose_obs("right", "open", center=(900.0, 400.0))
     out = engine.process(
         AssignedHands(left=None, right=right, rejected=[]),
         0.0,
         pointer_owner="left",
+        frame_size=FRAME,
     )
-    assert out.mouse_actions == []
-    assert out.pointer_owner == "left"
+    assert out.pointer_owner == "right"
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
 
 
 def test_left_volume_set_emits_set_volume_with_value():
