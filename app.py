@@ -47,6 +47,8 @@ from gestures import (
     GestureOutput,
     to_pixel_landmarks,
 )
+from multi_hand import HandObservation
+
 APP_DIR = Path(__file__).resolve().parent
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -401,11 +403,11 @@ def ensure_hand_model(path: Path = MODEL_PATH) -> Path:
 
 
 class HandTracker:
-    """Single-hand landmark tracker returning (21, 3) normalised landmarks or None."""
+    """Multi-hand landmark tracker returning up to two HandObservation results."""
 
     def __init__(
         self,
-        max_num_hands: int = 1,
+        max_num_hands: int = 2,
         model_complexity: int = 1,
         min_detection_confidence: float = 0.7,
         min_tracking_confidence: float = 0.6,
@@ -443,22 +445,49 @@ class HandTracker:
             self._landmarker = vision.HandLandmarker.create_from_options(options)
             self.backend = "MediaPipe Hand Landmarker (Tasks, full model)"
 
-    def process(self, rgb: np.ndarray) -> Optional[np.ndarray]:
+    def process(self, rgb: np.ndarray, frame_size: tuple[int, int]) -> list[HandObservation]:
+        width, height = frame_size
         if self._hands is not None:
             rgb.flags.writeable = False
             res = self._hands.process(rgb)
             rgb.flags.writeable = True
-            if not res.multi_hand_landmarks:
-                return None
-            return np.array([[p.x, p.y, p.z] for p in res.multi_hand_landmarks[0].landmark])
+            handedness_items = res.multi_handedness or []
+            landmarks_items = res.multi_hand_landmarks or []
+            return self._observations_from_pairs(
+                [
+                    (handedness.classification, hand_landmarks.landmark)
+                    for handedness, hand_landmarks in zip(handedness_items, landmarks_items)
+                ],
+                width,
+                height,
+            )
 
         ts = max(int(time.monotonic() * 1000), self._last_ts_ms + 1)  # strictly increasing
         self._last_ts_ms = ts
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
         res = self._landmarker.detect_for_video(image, ts)
-        if not res.hand_landmarks:
-            return None
-        return np.array([[p.x, p.y, p.z] for p in res.hand_landmarks[0]])
+        handedness_items = res.handedness or []
+        landmarks_items = res.hand_landmarks or []
+        return self._observations_from_pairs(
+            list(zip(handedness_items, landmarks_items)),
+            width,
+            height,
+        )
+
+    @staticmethod
+    def _observations_from_pairs(pairs, width: int, height: int) -> list[HandObservation]:
+        observations: list[HandObservation] = []
+        for handedness, hand_landmarks in pairs:
+            norm = np.array([[p.x, p.y, p.z] for p in hand_landmarks], dtype=np.float64)
+            px = norm[:, :2] * np.array([width, height], dtype=np.float64)
+            label = handedness[0].category_name.lower()
+            if label not in ("left", "right"):
+                continue
+            score = float(handedness[0].score)
+            observations.append(
+                HandObservation(label=label, score=score, landmarks_norm=norm, landmarks_px=px)
+            )
+        return observations
 
     def close(self) -> None:
         try:
@@ -915,7 +944,8 @@ def main() -> None:
             frame = cv2.flip(frame, 1)
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            lm_norm = tracker.process(rgb)
+            observations = tracker.process(rgb, (w, h))
+            lm_norm = observations[0].landmarks_norm if observations else None
             lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
 
             now = time.perf_counter()
