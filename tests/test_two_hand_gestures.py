@@ -91,6 +91,28 @@ def test_right_index_middle_close_emits_scroll():
     assert down.mouse_actions[0].amount < 0
 
 
+def test_two_finger_right_hand_scrolls_up_when_raised():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    low = _pose_obs("right", "peace", center=(640.0, 480.0))
+    engine.process(AssignedHands(left=None, right=low, rejected=[]), 0.0, frame_size=FRAME)
+    high = _pose_obs("right", "peace", center=(640.0, 320.0))
+    out = engine.process(AssignedHands(left=None, right=high, rejected=[]), 0.2, frame_size=FRAME)
+    scrolls = [a for a in out.mouse_actions if a.type == ActionType.SCROLL]
+    assert scrolls and scrolls[0].amount > 0
+    assert out.debug_state.get("right_pose") == "scroll_up"
+
+
+def test_two_finger_right_hand_scrolls_down_when_lowered():
+    engine = TwoHandGestureEngine(screen_size=SCREEN)
+    high = _pose_obs("right", "peace", center=(640.0, 320.0))
+    engine.process(AssignedHands(left=None, right=high, rejected=[]), 0.0, frame_size=FRAME)
+    low = _pose_obs("right", "peace", center=(640.0, 480.0))
+    out = engine.process(AssignedHands(left=None, right=low, rejected=[]), 0.2, frame_size=FRAME)
+    scrolls = [a for a in out.mouse_actions if a.type == ActionType.SCROLL]
+    assert scrolls and scrolls[0].amount < 0
+    assert out.debug_state.get("right_pose") == "scroll_down"
+
+
 def test_freeze_on_pinch_does_not_emit_move():
     engine = TwoHandGestureEngine(screen_size=(1920, 1080))
     engine._debug_force_right_pose("pinch")

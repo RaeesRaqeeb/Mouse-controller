@@ -257,7 +257,7 @@ class OSController:
                         (e.ABS_X, AbsInfo(value=0, min=0, max=max(1, w - 1), fuzz=0, flat=0, resolution=100)),
                         (e.ABS_Y, AbsInfo(value=0, min=0, max=max(1, h - 1), fuzz=0, flat=0, resolution=100)),
                     ],
-                    e.EV_REL: [e.REL_WHEEL],
+                    e.EV_REL: [code for code in (e.REL_WHEEL, getattr(e, "REL_WHEEL_HI_RES", None)) if code is not None],
                 },
                 name="Air Mouse",
                 vendor=0x0001,
@@ -458,12 +458,16 @@ class OSController:
                 q.CGEventPost(q.kCGHIDEventTap, ev)
                 self._scroll_accum -= px
             return
-        per_line = self._UNITS_PER_LINE.get(sys.platform, 1.0 / 3.0)  # X11: one click ~ 3 lines
+        per_line = 1.0 if self._uinput is not None else self._UNITS_PER_LINE.get(sys.platform, 1.0)
         self._scroll_accum += lines * per_line
         n = int(self._scroll_accum)
         if n:
             if self._uinput is not None:
-                self._uinput.write(self._e.EV_REL, self._e.REL_WHEEL, n)
+                e = self._e
+                self._uinput.write(e.EV_REL, e.REL_WHEEL, n)
+                hi = getattr(e, "REL_WHEEL_HI_RES", None)
+                if hi is not None:
+                    self._uinput.write(e.EV_REL, hi, n * 120)
                 self._uinput.syn()
             else:
                 self._pg.scroll(n)
@@ -1005,7 +1009,7 @@ GESTURE_GUIDE = """
   <div class="n">R</div><div class="a"><b>Right · thumb + index pinch</b><br>Click and drag</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
-  <div class="n">R</div><div class="a"><b>Right · index + middle close</b><br>Scroll</div>
+  <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
   <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
   <div class="n">L</div><div class="a"><b>Left · OK sign</b><br>Toggle launcher (baton: left becomes mouse)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>

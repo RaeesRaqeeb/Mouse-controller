@@ -8,8 +8,6 @@ import numpy as np
 
 from filters import OneEuroFilter
 from gestures import (
-    INDEX_TIP,
-    MIDDLE_TIP,
     RING_TIP,
     Action,
     ActionType,
@@ -91,7 +89,7 @@ _POSE_FSM = {
 _PALM_POINTS = (0, 5, 9, 13, 17)
 _DISCRETE_COOLDOWN_S = 0.60
 _POINTER_FREEZE_POSES = frozenset(
-    {"pinch", "drag_start", "drag_hold", "right_click", "middle_click"}
+    {"pinch", "drag_start", "drag_hold", "right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
 )
 
 
@@ -157,7 +155,6 @@ class TwoHandGestureEngine:
         rel = thr * self.config.release_factor
         pi, pm = feat.pinch_index, feat.pinch_middle
         pr = normalized_distance(lm, 4, RING_TIP, feat.palm_scale)
-        im_close = normalized_distance(lm, INDEX_TIP, MIDDLE_TIP, feat.palm_scale)
 
         if self._right_pose == "pinch":
             if pi <= rel:
@@ -168,8 +165,8 @@ class TwoHandGestureEngine:
         if self._right_pose == "middle_click":
             if pr <= rel:
                 return "middle_click"
-        if self._right_pose == "scroll":
-            if im_close <= 0.50 and index and middle:
+        if self._right_pose in ("scroll", "scroll_up", "scroll_down"):
+            if index and middle and not ring and not pinky:
                 return "scroll"
 
         if not any(feat.fingers):
@@ -180,7 +177,8 @@ class TwoHandGestureEngine:
         if dist < thr:
             return name
 
-        if index and middle and not ring and not pinky and im_close < 0.40:
+        # Two-finger "peace" on the right hand: index+middle up, ring+pinky down.
+        if index and middle and not ring and not pinky:
             return "scroll"
         if all(feat.fingers) and pi > thr * self.config.pre_click_factor and pm > thr * self.config.pre_click_factor:
             return "open"
@@ -285,16 +283,19 @@ class TwoHandGestureEngine:
         return self._cursor, (int(round(palm[0])), int(round(palm[1]))), in_box
 
     def _scroll_amount(self, lm: np.ndarray, feat: HandFeatures, timestamp: float) -> float:
-        palm_y = self._fscroll(float(lm[_PALM_POINTS, 1].mean()), timestamp)
+        palm_y = float(lm[list(_PALM_POINTS), 1].mean())
         if self._scroll_anchor is None:
             self._scroll_anchor = palm_y
             self._scroll_palm = max(feat.palm_scale, 1e-6)
             return 0.0
+        # Camera Y grows downward: raise the hand (smaller y) => scroll up (positive).
         disp = (self._scroll_anchor - palm_y) / self._scroll_palm
-        excess = min(max(abs(disp) - self.config.scroll_deadzone, 0.0), 1.0)
+        dead = max(0.06, self.config.scroll_deadzone * 0.5)
+        excess = abs(disp) - dead
         if excess <= 0:
             return 0.0
-        return float(np.copysign(excess * self.config.scroll_sensitivity * 0.05, disp))
+        ticks = 1.0 if excess < 0.35 else 2.0
+        return float(np.copysign(ticks, disp))
 
     def _pointer_mouse(
         self,
@@ -344,13 +345,19 @@ class TwoHandGestureEngine:
             self._middle_click_held = True
         elif use_right_poses and pose in ("scroll_up", "scroll_down", "scroll"):
             if pose == "scroll_up":
-                mouse.append(Action(ActionType.SCROLL, amount=1.0))
+                amount = 1.0
             elif pose == "scroll_down":
-                mouse.append(Action(ActionType.SCROLL, amount=-1.0))
+                amount = -1.0
             else:
                 amount = self._scroll_amount(hand.landmarks_px, feat, timestamp)
-                if amount != 0.0:
-                    mouse.append(Action(ActionType.SCROLL, amount=amount))
+            if amount > 0:
+                self._right_pose = "scroll_up"
+                pose = "scroll_up"
+                mouse.append(Action(ActionType.SCROLL, amount=amount))
+            elif amount < 0:
+                self._right_pose = "scroll_down"
+                pose = "scroll_down"
+                mouse.append(Action(ActionType.SCROLL, amount=amount))
         else:
             if self._dragging and use_right_poses:
                 mouse.append(Action(ActionType.MOUSE_UP, *cursor))
