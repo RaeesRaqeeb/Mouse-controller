@@ -327,11 +327,7 @@ class TwoHandGestureEngine:
             mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose in ("drag_hold", "pinch"):
-            if pose == "pinch" and self._forced_right_pose is None:
-                if not self._dragging:
-                    self._dragging = True
-                    mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
-            elif pose == "drag_hold" and not self._dragging:
+            if not self._dragging:
                 self._dragging = True
                 mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
