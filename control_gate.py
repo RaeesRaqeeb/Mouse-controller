@@ -29,31 +29,38 @@ class ControlGate:
     def handle_voice(self, command: VoiceCommand) -> GateState:
         if command == VoiceCommand.VOICE_ACTIVATE:
             self.state.armed = True
-            self.state.pointer_owner = "right"
+            if not self.state.launcher_mode:
+                self.state.pointer_owner = "right"
         elif command == VoiceCommand.VOICE_DEACTIVATE:
             self.state = GateState()
         return self.state
 
     def route(self, frame: TwoHandFrameOutput) -> tuple[list[Action], list[SystemAction], GateState]:
-        system_actions = list(frame.system_actions)
-        if any(a.type == SystemActionType.TOGGLE_LAUNCHER for a in system_actions):
+        if not self.state.armed:
+            return [], [], self.state
+
+        inbound = list(frame.system_actions)
+        outbound = list(inbound)
+        if any(a.type == SystemActionType.TOGGLE_LAUNCHER for a in inbound):
             self.state.launcher_mode = not self.state.launcher_mode
             self.state.pointer_owner = "left" if self.state.launcher_mode else "right"
-        for action in system_actions:
+        for action in inbound:
             if action.type == SystemActionType.LOCK_ALL_CONTROLS:
                 self.state.controls_locked = True
             elif action.type == SystemActionType.TOGGLE_VOLUME_UNLOCK:
                 self.state.volume_unlocked = not self.state.volume_unlocked
-            elif action.type == SystemActionType.SET_VOLUME:
-                if self.state.volume_unlocked and self.state.volume_baseline is None and action.value is not None:
-                    self.state.volume_baseline = int(action.value)
+                if not self.state.volume_unlocked:
+                    outbound.append(SystemAction(SystemActionType.ROLLBACK_VOLUME))
+                    self.state.volume_baseline = None
             elif action.type == SystemActionType.ROLLBACK_VOLUME:
                 self.state.volume_baseline = None
-        if not self.state.armed or self.state.controls_locked:
-            return [], system_actions, self.state
+
+        if self.state.controls_locked:
+            return [], [], self.state
+
         mouse_actions = list(frame.mouse_actions)
         if self.state.launcher_mode:
             self.state.pointer_owner = "left"
             if frame.pointer_owner != "left":
                 mouse_actions = []
-        return mouse_actions, system_actions, self.state
+        return mouse_actions, outbound, self.state

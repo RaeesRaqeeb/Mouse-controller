@@ -104,6 +104,34 @@ def test_left_workspace_emits_workspace_switch():
     assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
 
 
+def test_preferred_left_owner_moves_from_left_landmarks():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    left = _obs("left", 0.20, 0.30)
+    right = _obs("right", 0.80, 0.70)
+    out = engine.process(
+        AssignedHands(left=left, right=right, rejected=[]),
+        0.0,
+        pointer_owner="left",
+    )
+    assert out.pointer_owner == "left"
+    moves = [a for a in out.mouse_actions if a.type == ActionType.MOVE]
+    assert moves
+    assert moves[0].x == int(left.landmarks_px[0, 0])
+    assert moves[0].y == int(left.landmarks_px[0, 1])
+
+
+def test_preferred_left_owner_without_left_emits_no_mouse():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    right = _obs("right", 0.80, 0.70)
+    out = engine.process(
+        AssignedHands(left=None, right=right, rejected=[]),
+        0.0,
+        pointer_owner="left",
+    )
+    assert out.mouse_actions == []
+    assert out.pointer_owner == "left"
+
+
 def test_left_volume_set_emits_set_volume_with_value():
     engine = TwoHandGestureEngine(screen_size=(1920, 1080))
     engine._debug_force_left_pose("volume_set")

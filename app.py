@@ -696,17 +696,21 @@ CSS = """
 
 GESTURE_GUIDE = """
 <div class="am-g">
-  <div class="n">1</div><div class="a"><b>☝️ Index up</b> (others curled)<br>Move the cursor</div>
-  <div class="n">2</div><div class="a"><b>👌 Quick index + thumb pinch</b><br>Left click (fires on release)</div>
-  <div class="n">3</div><div class="a"><b>🤏 Hold index + thumb pinch &gt; 0.4 s</b><br>Click &amp; drag; release the pinch to drop</div>
-  <div class="n">4</div><div class="a"><b>🤞 Middle + thumb pinch, index up</b><br>Right click (0.6 s cooldown)</div>
-  <div class="n">5</div><div class="a"><b>✌️ Peace sign</b><br>Make the sign, then raise / lower your whole hand from that spot to scroll up / down; the further, the faster. Back to the start = stop</div>
-  <div class="n">6</div><div class="a"><b>🖐️ Open palm (all five)</b><br>Pause: freeze the cursor and drop any drag. When you point again the cursor glides to your hand</div>
+  <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch</b><br>Click and drag</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
+  <div class="n">R</div><div class="a"><b>Right · index + middle close</b><br>Scroll</div>
+  <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
+  <div class="n">L</div><div class="a"><b>Left · OK sign</b><br>Toggle launcher (baton: left becomes mouse)</div>
+  <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
+  <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Super+Tab</div>
+  <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
-<div class="am-foot">The box maps 1:1 onto your screen. Leaving it (orange) freezes the cursor and plays a
-“tink”; the mini HUD window shows this while you work in other apps.<br>
-Amber ring = pre-click stabilisation (cursor frozen). Red = pinch / drag active.
-Keep the thumb out to the side while pointing so a pinch is armed.</div>
+<div class="am-foot">Starts <b>DISARMED</b>. Use sidebar Arm / Disarm (voice listener is a queue stub).
+Launcher mode hands the pointer to the left hand. Live pose classifiers still use debug hooks
+except default right-hand open MOVE.</div>
 """
 
 _IMAGE_MODE: dict = {}
@@ -842,6 +846,23 @@ def main() -> None:
             else:
                 st.success("🟢 OS cursor control is LIVE")
 
+        st.markdown("### Arming")
+        st.caption(
+            "Voice listener is a queue stub (no microphone). Arm here, or enqueue "
+            "`Wake up buddy` / `sleep time buddy` for poll()."
+        )
+        arm_col, disarm_col = st.columns(2)
+        if arm_col.button("Arm controls"):
+            gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+        if disarm_col.button("Disarm controls"):
+            system_router.adopt_volume_baseline(gate.state.volume_baseline)
+            gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
+            try:
+                system_router.rollback_volume()
+            except Exception as exc:
+                os_ctl._record(exc)
+        st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
+
         st.markdown("### Tuning")
         margin = st.slider("Active Trackpad Margin (%)", 10, 35, 22, 1)
         min_cutoff = st.slider("1€ Min Cutoff (Jitter Suppression)", 0.1, 3.0, 0.8, 0.05)
@@ -891,11 +912,12 @@ def main() -> None:
         gate_ph = st.empty()
     gate_state = gate.state
     gate_ph.caption(
-        "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume}".format(
+        "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
             voice="ARMED" if gate_state.armed else "DISARMED",
             launcher="ON" if gate_state.launcher_mode else "OFF",
             lock="ON" if gate_state.controls_locked else "OFF",
             volume="ON" if gate_state.volume_unlocked else "OFF",
+            pointer=gate_state.pointer_owner,
         )
     )
     with col_side:
@@ -974,19 +996,31 @@ def main() -> None:
 
             now = time.perf_counter()
             for command in voice.poll():
+                system_router.adopt_volume_baseline(gate.state.volume_baseline)
                 gate.handle_voice(command)
+                if command == VoiceCommand.VOICE_DEACTIVATE:
+                    try:
+                        system_router.rollback_volume()
+                    except Exception as exc:
+                        os_ctl._record(exc)
 
             observations = tracker.process(rgb, (w, h))
             assigned = role_assigner.assign(observations, (w, h))
-            frame_out = gesture_engine.process(assigned, now)
+            frame_out = gesture_engine.process(assigned, now, pointer_owner=gate.state.pointer_owner)
             mouse_actions, system_actions, gate_state = gate.route(frame_out)
             os_ctl.execute(mouse_actions)
             try:
+                system_router.adopt_volume_baseline(gate_state.volume_baseline)
                 system_router.execute(system_actions)
             except Exception as exc:
                 os_ctl._record(exc)
+            if system_router.volume_baseline is not None:
+                gate.state.volume_baseline = system_router.volume_baseline
 
-            pointer = assigned.right or assigned.left
+            if gate_state.pointer_owner == "left":
+                pointer = assigned.left
+            else:
+                pointer = assigned.right or assigned.left
             lm_norm = pointer.landmarks_norm if pointer is not None else None
             lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
             out = engine.process(lm_px, (w, h), now)
@@ -1013,11 +1047,12 @@ def main() -> None:
                     unsafe_allow_html=True,
                 )
                 gate_ph.caption(
-                    "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume}".format(
+                    "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
                         voice="ARMED" if gate_state.armed else "DISARMED",
                         launcher="ON" if gate_state.launcher_mode else "OFF",
                         lock="ON" if gate_state.controls_locked else "OFF",
                         volume="ON" if gate_state.volume_unlocked else "OFF",
+                        pointer=gate_state.pointer_owner,
                     )
                 )
                 if out.state == FSMState.NO_HAND:

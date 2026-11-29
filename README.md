@@ -92,6 +92,13 @@ pinch only arms after the fingers have been clearly apart.
   - Thumb + middle pinch with index up -> Super+Tab
   - Open hand after unlock -> adjust volume by thumb-index distance
 
+### Current demo limitations
+
+- The app starts **DISARMED**. Arm and disarm from the Streamlit sidebar (**Arm controls** / **Disarm controls**), which call `ControlGate.handle_voice(VOICE_ACTIVATE / VOICE_DEACTIVATE)`.
+- `VoiceCommandListener` is still a queue stub: there is no microphone or grammar recognizer. `poll()` only drains events already pushed onto the deque. Spoken `Wake up buddy` / `sleep time buddy` work in the parser tests, not from the camera loop unless something enqueues them.
+- Live MediaPipe frames default to right-hand open-hand MOVE. Other v1 poses are wired through `_debug_force_right_pose` / `_debug_force_left_pose` (used by tests), not full landmark classifiers yet.
+- Linux system actions need X11 (`xdotool`) and PulseAudio (`pactl`). Missing tools are logged, not raised into the UI.
+
 ## Technical summary
 
 ```
