@@ -101,6 +101,7 @@ class ActionType(str, Enum):
     MOUSE_DOWN = "mouse_down"
     MOUSE_UP = "mouse_up"
     RIGHT_CLICK = "right_click"
+    MIDDLE_CLICK = "middle_click"
     SCROLL = "scroll"
 
 
