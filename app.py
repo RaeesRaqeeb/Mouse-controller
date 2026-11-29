@@ -34,6 +34,7 @@ import cv2  # noqa: E402
 import numpy as np
 import streamlit as st
 
+from control_gate import ControlGate, VoiceCommand
 from gestures import (
     FINGER_NAMES,
     HAND_CONNECTIONS,
@@ -47,7 +48,10 @@ from gestures import (
     GestureOutput,
     to_pixel_landmarks,
 )
-from multi_hand import HandObservation
+from linux_system_router import LinuxSystemRouter
+from multi_hand import HandObservation, RoleAssigner
+from two_hand_gestures import TwoHandGestureEngine
+from voice_commands import VoiceCommandListener
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_URL = (
@@ -180,6 +184,8 @@ class OSController:
                     self.mouse_held = False
                 elif a.type == ActionType.RIGHT_CLICK:
                     pg.rightClick(a.x, a.y)
+                elif a.type == ActionType.MIDDLE_CLICK:
+                    pg.middleClick(a.x, a.y)
                 elif a.type == ActionType.SCROLL:
                     self._scroll(float(a.amount))
             except Exception as exc:
@@ -798,6 +804,15 @@ def main() -> None:
     engine: GestureEngine = get_state("engine", lambda: GestureEngine(os_ctl.screen_size))
     sounds: SoundCues = get_state("sounds", SoundCues)
     hud: FloatingHUD = get_state("hud", lambda: FloatingHUD(os_ctl.screen_size))
+    role_assigner: RoleAssigner = get_state("role_assigner", RoleAssigner)
+    gesture_engine: TwoHandGestureEngine = get_state(
+        "two_hand_engine",
+        lambda: TwoHandGestureEngine(os_ctl.screen_size),
+    )
+    gate: ControlGate = get_state("control_gate", ControlGate)
+    system_router: LinuxSystemRouter = get_state("system_router", LinuxSystemRouter)
+    voice: VoiceCommandListener = get_state("voice_listener", VoiceCommandListener)
+    voice.start()
 
     # Any rerun interrupts the loop: never leave the OS mouse button held down.
     os_ctl.release_all()
@@ -849,6 +864,7 @@ def main() -> None:
     os_ctl.enabled = os_enabled
     sounds.enabled = sound_on
     engine.set_screen_size(os_ctl.screen_size)
+    gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
         min_cutoff=float(min_cutoff),
@@ -872,6 +888,16 @@ def main() -> None:
     with col_feed:
         frame_ph = st.empty()
         status_ph = st.empty()
+        gate_ph = st.empty()
+    gate_state = gate.state
+    gate_ph.caption(
+        "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume}".format(
+            voice="ARMED" if gate_state.armed else "DISARMED",
+            launcher="ON" if gate_state.launcher_mode else "OFF",
+            lock="ON" if gate_state.controls_locked else "OFF",
+            volume="ON" if gate_state.volume_unlocked else "OFF",
+        )
+    )
     with col_side:
         metric_ph = st.empty()
         tele_ph = st.empty()
@@ -882,6 +908,7 @@ def main() -> None:
     metric_ph.markdown(metric_card(FSMState.NO_HAND, 0.0), unsafe_allow_html=True)
 
     if not run_camera:
+        voice.stop()
         release_camera()
         hud.stop()
         frame_ph.info("📷 Camera is stopped. Toggle **Start / Stop Camera** in the sidebar to begin.")
@@ -944,13 +971,25 @@ def main() -> None:
             frame = cv2.flip(frame, 1)
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            observations = tracker.process(rgb, (w, h))
-            lm_norm = observations[0].landmarks_norm if observations else None
-            lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
 
             now = time.perf_counter()
+            for command in voice.poll():
+                gate.handle_voice(command)
+
+            observations = tracker.process(rgb, (w, h))
+            assigned = role_assigner.assign(observations, (w, h))
+            frame_out = gesture_engine.process(assigned, now)
+            mouse_actions, system_actions, gate_state = gate.route(frame_out)
+            os_ctl.execute(mouse_actions)
+            try:
+                system_router.execute(system_actions)
+            except Exception as exc:
+                os_ctl._record(exc)
+
+            pointer = assigned.right or assigned.left
+            lm_norm = pointer.landmarks_norm if pointer is not None else None
+            lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
             out = engine.process(lm_px, (w, h), now)
-            os_ctl.execute(out.actions)
             sounds.handle(out.events)
 
             dt = now - t_prev
@@ -972,6 +1011,14 @@ def main() -> None:
                 tele_ph.markdown(
                     telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
                     unsafe_allow_html=True,
+                )
+                gate_ph.caption(
+                    "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume}".format(
+                        voice="ARMED" if gate_state.armed else "DISARMED",
+                        launcher="ON" if gate_state.launcher_mode else "OFF",
+                        lock="ON" if gate_state.controls_locked else "OFF",
+                        volume="ON" if gate_state.volume_unlocked else "OFF",
+                    )
                 )
                 if out.state == FSMState.NO_HAND:
                     status_ph.caption("No hand detected — raise one hand inside the Active Trackpad box.")

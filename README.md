@@ -75,6 +75,23 @@ also elevated.
 Tip: point with the thumb held out to the side (an "L" shape). Clicks are edge-triggered, so a
 pinch only arms after the fingers have been clearly apart.
 
+## Two-Hand v1
+
+- Right hand controls mouse behavior:
+  - Open hand -> move cursor
+  - Thumb + index pinch -> click and drag
+  - Thumb + middle pinch -> right click
+  - Thumb + ring pinch -> middle click
+  - Index + middle close -> scroll
+  - Closed fist -> pause
+
+- Left hand controls system behavior:
+  - OK sign -> toggle launcher
+  - Peace sign -> unlock/lock volume slider
+  - Shaka sign -> lock all hand controls
+  - Thumb + middle pinch with index up -> Super+Tab
+  - Open hand after unlock -> adjust volume by thumb-index distance
+
 ## Technical summary
 
 ```

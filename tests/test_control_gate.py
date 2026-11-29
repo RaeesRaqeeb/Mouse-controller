@@ -119,6 +119,17 @@ def test_first_set_volume_after_unlock_captures_baseline():
     assert state.volume_baseline == 40
 
 
+def test_voice_deactivate_clears_launcher_and_pointer_owner():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    gate.state.launcher_mode = True
+    gate.state.pointer_owner = "left"
+    state = gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
+    assert state.armed is False
+    assert state.launcher_mode is False
+    assert state.pointer_owner == "none"
+
+
 def test_rollback_volume_clears_baseline():
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
