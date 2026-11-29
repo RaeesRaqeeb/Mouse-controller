@@ -49,7 +49,9 @@ Settings → Privacy & security → Camera → allow desktop apps. No extra perm
 also elevated.
 
 ### Linux
-`pyautogui` needs an X11 session (Wayland is not supported) and `python3-tk`/`python3-dev`.
+`pyautogui` needs an X11 session (pure Wayland is not supported) and `python3-tk`/`python3-dev`.
+On GNOME XWayland the app rewrites the mutter xauth cookie onto `:0` so python-xlib can connect.
+Click **Arm controls** or gestures stay visual-only (DISARMED).
 
 ## Gestures
 

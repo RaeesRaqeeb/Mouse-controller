@@ -64,6 +64,65 @@ DISPLAY_WIDTH = 960
 TELEMETRY_EVERY_N_FRAMES = 3
 FALLBACK_SCREEN = (1920, 1080)
 
+
+def _xauth_mit_cookie(source: Path) -> str | None:
+    try:
+        listing = subprocess.check_output(["xauth", "-f", str(source), "list"], text=True, timeout=2)
+    except Exception:
+        return None
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "MIT-MAGIC-COOKIE" in parts[-2]:
+            return parts[-1]
+    return None
+
+
+def prepare_linux_display() -> None:
+    """Make DISPLAY/:0 usable for python-xlib (pyautogui) on GNOME XWayland.
+
+    Mutter's ``.mutter-Xwaylandauth.*`` cookies are keyed without a display
+    number, so python-xlib reports "Authorization required, but no
+    authorization protocol specified". Rewrite them onto ``:0``/``:1``.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    if not os.environ.get("DISPLAY"):
+        os.environ["DISPLAY"] = ":0"
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    sources: list[Path] = []
+    env_auth = os.environ.get("XAUTHORITY")
+    if env_auth:
+        sources.append(Path(env_auth))
+    sources.extend(sorted(runtime.glob(".mutter-Xwaylandauth.*")))
+    home_auth = Path.home() / ".Xauthority"
+    if home_auth.is_file():
+        sources.append(home_auth)
+    cookie = None
+    for src in sources:
+        if src.is_file():
+            cookie = _xauth_mit_cookie(src)
+            if cookie:
+                break
+    if not cookie:
+        return
+    dest = runtime / "air-mouse.xauth"
+    try:
+        dest.unlink(missing_ok=True)
+        dest.touch()
+        dest.chmod(0o600)
+        display = os.environ.get("DISPLAY") or ":0"
+        for name in dict.fromkeys((display, ":0", ":1")):
+            subprocess.run(
+                ["xauth", "-f", str(dest), "add", name, ".", cookie],
+                check=False,
+                timeout=2,
+                capture_output=True,
+            )
+        os.environ["XAUTHORITY"] = str(dest)
+    except Exception:
+        return
+
+
 # BGR colours for the OpenCV HUD
 MAGENTA = (255, 0, 255)
 AMBER = (0, 191, 255)
@@ -124,6 +183,7 @@ class OSController:
         self._quartz = None
         self.scroll_backend = "none"
         try:
+            prepare_linux_display()
             import pyautogui
 
             pyautogui.FAILSAFE = False
@@ -841,6 +901,9 @@ def main() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
     os_ctl: OSController = get_state("os_ctl", OSController)
+    if not os_ctl.available:
+        os_ctl = OSController()
+        st.session_state["os_ctl"] = os_ctl
     engine: GestureEngine = get_state("engine", lambda: GestureEngine(os_ctl.screen_size))
     sounds: SoundCues = get_state("sounds", SoundCues)
     hud: FloatingHUD = get_state("hud", lambda: FloatingHUD(os_ctl.screen_size))
@@ -884,6 +947,8 @@ def main() -> None:
                 st.success("🟢 OS cursor control is LIVE")
 
         st.markdown("### Arming")
+        if not gate.state.armed:
+            st.warning("DISARMED — detected poses do not move the cursor or run Super/volume until you Arm.")
         st.caption(
             "Voice listener is a queue stub (no microphone). Arm here, or enqueue "
             "`Wake up buddy` / `sleep time buddy` for poll()."
