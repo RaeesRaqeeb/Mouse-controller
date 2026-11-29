@@ -519,29 +519,46 @@ def open_camera_checked(index: int, timeout: float = CAMERA_OPEN_TIMEOUT_S) -> T
     that is blocked by permissions can never freeze the UI.
     """
     result: dict = {}
+    abandoned = threading.Event()
 
     def worker() -> None:
+        cap = None
         try:
             cap = open_camera(index)
+            if abandoned.is_set():
+                cap.release()
+                return
             if not cap.isOpened():
                 cap.release()
                 result["error"] = "not_opened"
                 return
             for _ in range(25):
+                if abandoned.is_set():
+                    cap.release()
+                    return
                 ok, frame = cap.read()
                 if ok and frame is not None:
+                    if abandoned.is_set():
+                        cap.release()
+                        return
                     result["cap"] = cap
                     return
                 time.sleep(0.08)
             cap.release()
             result["error"] = "no_frames"
         except Exception as exc:  # pragma: no cover - hardware specific
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
             result["error"] = f"{type(exc).__name__}: {exc}"
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
     t.join(timeout)
     if t.is_alive():
+        abandoned.set()
         return None, "timeout"
     if "cap" in result:
         return result["cap"], ""
@@ -986,8 +1003,10 @@ def main() -> None:
                 frame_ph.error(f"Could not read from camera #{cam_index} ({reason}).\n\n{CAMERA_HELP_MAC}")
             else:
                 frame_ph.error(
-                    f"Could not read from camera #{cam_index} ({reason}). Check that no other app is using it, "
-                    "that camera access is allowed for desktop apps, or try another index under *Advanced*."
+                    f"Could not read from camera #{cam_index} ({reason}). "
+                    "Stop every other `streamlit run app.py` (Ctrl+C in that terminal) — "
+                    "a leftover process often still holds `/dev/video0`. "
+                    "Then retry, or pick another index under *Advanced*."
                 )
             return
         st.session_state["cap"] = cap
