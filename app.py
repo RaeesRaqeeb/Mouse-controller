@@ -1117,9 +1117,10 @@ def apply_voice_commands(
     """Arm/disarm from the mic queue. Only write the Live OS toggle before it exists."""
     for command in voice.poll():
         live = command == VoiceCommand.VOICE_ACTIVATE
+        st.session_state["voice_live"] = live
         if bind_toggle:
             st.session_state["os_enabled"] = live
-        os_ctl.enabled = live
+        os_ctl.enabled = live or bool(st.session_state.get("os_enabled"))
         if not live:
             os_ctl.execute(gesture_engine.release())
             os_ctl.release_all()
@@ -1167,7 +1168,11 @@ def main() -> None:
         time.sleep(0.05)
     if "os_enabled" not in st.session_state:
         st.session_state["os_enabled"] = False
-    apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
+    if "voice_live" not in st.session_state:
+        st.session_state["voice_live"] = False
+    apply_voice_commands(
+        voice, gate, os_ctl, system_router, gesture_engine, bind_toggle=True
+    )
 
     # Any rerun interrupts the loop: never leave the OS mouse button held down.
     os_ctl.release_all()
@@ -1180,25 +1185,15 @@ def main() -> None:
         run_camera = st.toggle("Start / Stop Camera", value=True)
         os_enabled = st.toggle("Enable Live OS Cursor Control", key="os_enabled")
         mic_ph = st.empty()
+        live_ph = st.empty()
         mic_ph.info(mic_banner(voice))
+        live_ph.warning("⏸️ OS control paused until you say wake or turn the switch on.")
 
         if not os_ctl.available:
             st.error(
                 "OS cursor control is unavailable — gestures are shown but not sent.\n\n"
                 f"`{os_ctl.import_error}`"
             )
-        elif not os_enabled:
-            st.warning("⏸️ OS control paused — gestures are recognised but the real cursor is untouched.")
-        else:
-            trusted = macos_accessibility_trusted()
-            if trusted is False:
-                st.warning(
-                    "macOS has not granted **Accessibility** to the app running this server "
-                    "(Terminal / iTerm / VS Code). Clicks and moves will be ignored until you enable it in "
-                    "System Settings → Privacy & Security → Accessibility, then restart the server."
-                )
-            else:
-                st.success("🟢 OS cursor control is LIVE")
 
         st.markdown("### Arming")
         if not gate.state.armed:
@@ -1247,8 +1242,9 @@ def main() -> None:
             cam_index = int(st.number_input("Camera index", min_value=0, max_value=8, value=0, step=1))
             st.caption(f"Python {platform.python_version()} · {platform.system()} {platform.machine()}")
 
-    os_ctl.enabled = os_enabled
-    if os_enabled and os_ctl.available:
+    want_live = bool(os_enabled or st.session_state.get("voice_live"))
+    os_ctl.enabled = want_live
+    if want_live and os_ctl.available:
         if not gate.state.armed:
             gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
     elif gate.state.armed:
@@ -1444,6 +1440,10 @@ def main() -> None:
 
             if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
                 mic_ph.info(mic_banner(voice))
+                if os_ctl.enabled:
+                    live_ph.success("🟢 OS cursor control is LIVE (wake or switch)")
+                else:
+                    live_ph.warning("⏸️ OS control paused — say wake or turn the switch on.")
                 metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
                 tele_ph.markdown(
                     telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
