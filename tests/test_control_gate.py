@@ -48,3 +48,104 @@ def test_toggle_volume_unlock_sets_flag():
     )
     _, _, state = gate.route(frame)
     assert state.volume_unlocked is True
+
+
+def test_launcher_mode_does_not_forward_right_hand_mouse_move():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.TOGGLE_LAUNCHER)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    mouse_actions, _, state = gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[Action(ActionType.MOVE, 100, 100)],
+            system_actions=[],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    assert state.launcher_mode is True
+    assert state.pointer_owner == "left"
+    assert mouse_actions == []
+
+
+def test_launcher_mode_forwards_left_hand_mouse_move():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.TOGGLE_LAUNCHER)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    mouse_actions, _, state = gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[Action(ActionType.MOVE, 200, 200)],
+            system_actions=[],
+            pointer_owner="left",
+            debug_state={},
+        )
+    )
+    assert state.launcher_mode is True
+    assert [a.type for a in mouse_actions] == [ActionType.MOVE]
+
+
+def test_first_set_volume_after_unlock_captures_baseline():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    _, _, state = gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.SET_VOLUME, value=40.0)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    assert state.volume_baseline == 40
+
+
+def test_rollback_volume_clears_baseline():
+    gate = ControlGate()
+    gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.SET_VOLUME, value=40.0)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    _, system_actions, state = gate.route(
+        TwoHandFrameOutput(
+            mouse_actions=[],
+            system_actions=[SystemAction(SystemActionType.ROLLBACK_VOLUME)],
+            pointer_owner="right",
+            debug_state={},
+        )
+    )
+    assert any(a.type == SystemActionType.ROLLBACK_VOLUME for a in system_actions)
+    assert state.volume_baseline is None
+

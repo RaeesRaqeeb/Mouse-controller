@@ -1,7 +1,7 @@
 import numpy as np
 
 from multi_hand import AssignedHands, HandObservation
-from two_hand_gestures import TwoHandGestureEngine
+from two_hand_gestures import SystemActionType, TwoHandGestureEngine
 from gestures import ActionType
 
 
@@ -74,3 +74,39 @@ def test_freeze_on_pinch_does_not_emit_move():
     out = engine.process(AssignedHands(left=None, right=_obs("right", 0.70, 0.40), rejected=[]), 0.5)
     assert not any(a.type == ActionType.MOVE for a in out.mouse_actions)
     assert out.pointer_owner == "right"
+
+
+def test_left_ok_emits_toggle_launcher():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    engine._debug_force_left_pose("ok")
+    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
+    assert [a.type for a in out.system_actions] == [SystemActionType.TOGGLE_LAUNCHER]
+
+
+def test_left_peace_emits_toggle_volume_unlock():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    engine._debug_force_left_pose("peace")
+    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
+    assert [a.type for a in out.system_actions] == [SystemActionType.TOGGLE_VOLUME_UNLOCK]
+
+
+def test_left_shaka_emits_lock_all_controls():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    engine._debug_force_left_pose("shaka")
+    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
+    assert [a.type for a in out.system_actions] == [SystemActionType.LOCK_ALL_CONTROLS]
+
+
+def test_left_workspace_emits_workspace_switch():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    engine._debug_force_left_pose("workspace")
+    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
+    assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+
+
+def test_left_volume_set_emits_set_volume_with_value():
+    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
+    engine._debug_force_left_pose("volume_set")
+    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
+    assert [a.type for a in out.system_actions] == [SystemActionType.SET_VOLUME]
+    assert out.system_actions[0].value is not None
