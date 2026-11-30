@@ -208,15 +208,33 @@ class LinuxSystemRouter:
             elif action.type == SystemActionType.WORKSPACE_SWITCH:
                 e = self._e
                 if e is not None:
-                    self._press_combo("ctrl+Next", "ctrl+pagedown", e.KEY_LEFTCTRL, e.KEY_PAGEDOWN)
+                    self._press_combo("ctrl+Tab", "ctrl+tab", e.KEY_LEFTCTRL, e.KEY_TAB)
                 else:
-                    self._press_combo("ctrl+Next", "ctrl+pagedown")
+                    self._press_combo("ctrl+Tab", "ctrl+tab")
             elif action.type == SystemActionType.TAB_PREV:
                 e = self._e
                 if e is not None:
-                    self._press_combo("ctrl+Prior", "ctrl+pageup", e.KEY_LEFTCTRL, e.KEY_PAGEUP)
+                    self._press_combo(
+                        "ctrl+shift+Tab",
+                        "ctrl+shift+tab",
+                        e.KEY_LEFTCTRL,
+                        e.KEY_LEFTSHIFT,
+                        e.KEY_TAB,
+                    )
                 else:
-                    self._press_combo("ctrl+Prior", "ctrl+pageup")
+                    self._press_combo("ctrl+shift+Tab", "ctrl+shift+tab")
+            elif action.type == SystemActionType.GNOME_WORKSPACE_NEXT:
+                e = self._e
+                if e is not None:
+                    self._press_combo("Super_L+Next", "super+pagedown", e.KEY_LEFTMETA, e.KEY_PAGEDOWN)
+                else:
+                    self._press_combo("Super_L+Next", "super+pagedown")
+            elif action.type == SystemActionType.GNOME_WORKSPACE_PREV:
+                e = self._e
+                if e is not None:
+                    self._press_combo("Super_L+Prior", "super+pageup", e.KEY_LEFTMETA, e.KEY_PAGEUP)
+                else:
+                    self._press_combo("Super_L+Prior", "super+pageup")
             elif action.type == SystemActionType.CLOSE_TAB:
                 e = self._e
                 if e is not None:

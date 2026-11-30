@@ -92,8 +92,8 @@ pinch only arms after the fingers have been clearly apart.
   - OK sign -> toggle launcher
   - Peace sign -> unlock/lock volume slider
   - Shaka sign -> lock all hand controls
-  - OK / circle (thumb + index) -> GNOME overview (Super)
-  - Open left hand, move the whole hand left/right -> switch tabs (Ctrl+Page)
+  - OK / circle (thumb + index) -> Super overview; move left/right to change GNOME workspaces
+  - Open left hand, move the whole hand left/right -> switch tabs (Ctrl+Tab)
   - Both index fingers crossed as an X -> close current tab/window (Ctrl+W)
   - Open hand after unlock -> adjust volume by thumb-index distance
 

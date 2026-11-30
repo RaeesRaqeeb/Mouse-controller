@@ -33,7 +33,7 @@ def test_workspace_switch_uses_ctrl_page_down(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None
     router.execute([SystemAction(SystemActionType.WORKSPACE_SWITCH)])
-    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+Next"], check=True)
+    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+Tab"], check=True)
 
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)
@@ -42,7 +42,16 @@ def test_tab_prev_uses_ctrl_page_up(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None
     router.execute([SystemAction(SystemActionType.TAB_PREV)])
-    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+Prior"], check=True)
+    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+shift+Tab"], check=True)
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
+def test_gnome_workspace_uses_super_page(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.GNOME_WORKSPACE_NEXT)])
+    mock_run.assert_called_once_with(["xdotool", "key", "Super_L+Next"], check=True)
 
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)

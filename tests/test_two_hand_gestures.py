@@ -216,6 +216,16 @@ def test_open_left_hand_does_not_open_overview():
     assert types == []
 
 
+def test_ok_palm_move_switches_gnome_workspace():
+    engine = TwoHandGestureEngine(SCREEN)
+    start = _pose_obs("left", "ok", center=(400.0, 360.0))
+    first = engine.process(AssignedHands(left=start, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    assert SystemActionType.TOGGLE_LAUNCHER in [a.type for a in first.system_actions]
+    moved = _pose_obs("left", "ok", center=(560.0, 360.0))
+    out = engine.process(AssignedHands(left=moved, right=None, rejected=[]), 0.3, frame_size=FRAME)
+    assert [a.type for a in out.system_actions] == [SystemActionType.GNOME_WORKSPACE_NEXT]
+
+
 def test_open_left_hand_palm_move_cycles_tabs():
     engine = TwoHandGestureEngine(SCREEN)
     left = _pose_obs("left", "open", center=(400.0, 360.0))

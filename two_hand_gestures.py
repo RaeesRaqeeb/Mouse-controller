@@ -30,6 +30,8 @@ class SystemActionType(str, Enum):
     LOCK_ALL_CONTROLS = "lock_all_controls"
     WORKSPACE_SWITCH = "workspace_switch"
     TAB_PREV = "tab_prev"
+    GNOME_WORKSPACE_NEXT = "gnome_workspace_next"
+    GNOME_WORKSPACE_PREV = "gnome_workspace_prev"
     APP_SWITCH = "app_switch"
     APP_SWITCH_PREV = "app_switch_prev"
     APP_SWITCH_HOLD = "app_switch_hold"
@@ -281,9 +283,23 @@ class TwoHandGestureEngine:
         self._left_pose = pose
         forced = self._forced_left_pose is not None
         if pose == "ok":
+            palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
+            actions: list[SystemAction] = []
             if forced or (prev != "ok" and self._edge_discrete("ok", timestamp)):
-                return ended + [SystemAction(SystemActionType.TOGGLE_LAUNCHER)], debug, feat
-            return ended, debug, feat
+                actions.append(SystemAction(SystemActionType.TOGGLE_LAUNCHER))
+                self._tab_anchor_x = palm_x
+            elif self._tab_anchor_x is not None:
+                dx = palm_x - self._tab_anchor_x
+                step = max(40.0, 0.45 * feat.palm_scale)
+                if abs(dx) >= step and self._edge_discrete("gnome_ws", timestamp, 0.22):
+                    kind = (
+                        SystemActionType.GNOME_WORKSPACE_NEXT
+                        if dx > 0
+                        else SystemActionType.GNOME_WORKSPACE_PREV
+                    )
+                    actions.append(SystemAction(kind))
+                    self._tab_anchor_x = palm_x
+            return ended + actions, debug, feat
         if pose == "peace":
             if forced or (prev != "peace" and self._edge_discrete("peace", timestamp)):
                 return ended + [SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)], debug, feat
