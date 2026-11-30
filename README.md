@@ -58,7 +58,7 @@ Click **Arm controls** or gestures stay visual-only (DISARMED).
 | # | Hand pose | Action |
 |---|-----------|--------|
 | 1 | Index up, others curled | Move cursor |
-| 2 | Quick index + thumb pinch | Right click (on release) |
+| 2 | Quick index + thumb pinch | Left click (on release) |
 | 3 | Index + thumb pinch held > 2.5 s | Click & drag (mouseDown → mouseUp on release) |
 | 4 | Middle + thumb pinch with index up | Right click (0.6 s cooldown) |
 | 5 | Peace sign (index + middle up) | Continuous vertical scroll: move hand up/down from where the pose started (further = faster) |
@@ -81,7 +81,7 @@ pinch only arms after the fingers have been clearly apart.
 
 - Right hand controls mouse behavior:
   - Open hand -> move cursor
-  - Thumb + index quick pinch -> right click
+  - Thumb + index quick pinch -> left click
   - Thumb + index pinch held ~2.5 s -> drag / text select
   - Thumb + middle pinch -> right click
   - Thumb + ring pinch -> middle click

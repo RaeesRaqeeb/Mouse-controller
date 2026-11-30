@@ -376,7 +376,7 @@ class TwoHandGestureEngine:
                 mouse.append(Action(ActionType.SCROLL, amount=amount))
         else:
             if use_right_poses and self._pinch_entry and not self._dragging:
-                mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
+                mouse.append(Action(ActionType.CLICK, *cursor))
             elif self._dragging and use_right_poses:
                 mouse.append(Action(ActionType.MOUSE_UP, *cursor))
             self._dragging = False

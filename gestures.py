@@ -8,7 +8,7 @@ and emits a list of abstract ``Action`` objects that ``app.py`` executes.
 Gesture map
 -----------
 1. Index up, others curled         -> cursor tracking (1€-filtered)
-2. Index+Thumb quick pinch         -> click (fires on release)
+2. Index+Thumb quick pinch         -> left click (fires on release)
 3. Index+Thumb pinch held > 2.5 s  -> drag (mouseDown ... mouseUp on release)
 4. Middle+Thumb pinch, index up    -> right click (0.6 s cooldown)
 5. Index+Middle up (peace sign)    -> continuous vertical scroll

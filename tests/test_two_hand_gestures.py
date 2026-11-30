@@ -85,7 +85,7 @@ def test_roi_box_follows_the_right_hand():
     assert abs((ry0 + ry1) / 2 - 0.55 * FRAME[1]) < 40
 
 
-def test_quick_index_thumb_pinch_is_right_click_not_drag():
+def test_quick_index_thumb_pinch_is_left_click_not_drag():
     engine = TwoHandGestureEngine(SCREEN)
     pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
     engine.process(pinch, 0.0, frame_size=FRAME)
@@ -96,7 +96,8 @@ def test_quick_index_thumb_pinch_is_right_click_not_drag():
         frame_size=FRAME,
     )
     types = [a.type for a in opened.mouse_actions]
-    assert ActionType.RIGHT_CLICK in types
+    assert ActionType.CLICK in types
+    assert ActionType.RIGHT_CLICK not in types
     assert ActionType.MOUSE_DOWN not in types
     assert ActionType.MOUSE_UP not in types
 
