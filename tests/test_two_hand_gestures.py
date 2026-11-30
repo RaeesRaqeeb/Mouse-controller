@@ -211,38 +211,26 @@ def test_left_shaka_emits_lock_all_controls():
     assert [a.type for a in out.system_actions] == [SystemActionType.LOCK_ALL_CONTROLS]
 
 
-def test_app_swipe_pose_holds_switcher_without_toggling():
+def test_app_swipe_pose_does_not_open_overview():
     engine = TwoHandGestureEngine(SCREEN)
     hand = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
     out = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH_HOLD]
+    types = [a.type for a in out.system_actions]
+    assert SystemActionType.TOGGLE_LAUNCHER not in types
+    assert SystemActionType.APP_SWITCH_HOLD not in types
+    assert types == []
 
 
-def test_app_swipe_palm_move_cycles_os_apps():
+def test_app_swipe_palm_move_cycles_tabs():
     engine = TwoHandGestureEngine(SCREEN)
     left = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
     engine.process(AssignedHands(left=left, right=None, rejected=[]), 0.0, frame_size=FRAME)
     right = _pose_obs("left", "app_swipe", center=(560.0, 360.0))
     out = engine.process(AssignedHands(left=right, right=None, rejected=[]), 0.3, frame_size=FRAME)
-    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH]
+    assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
     left2 = _pose_obs("left", "app_swipe", center=(380.0, 360.0))
     back = engine.process(AssignedHands(left=left2, right=None, rejected=[]), 0.55, frame_size=FRAME)
-    assert [a.type for a in back.system_actions] == [SystemActionType.APP_SWITCH_PREV]
-
-
-def test_leaving_app_swipe_releases_app_switcher():
-    engine = TwoHandGestureEngine(SCREEN)
-    engine.process(
-        AssignedHands(left=_pose_obs("left", "app_swipe"), right=None, rejected=[]),
-        0.0,
-        frame_size=FRAME,
-    )
-    out = engine.process(
-        AssignedHands(left=_pose_obs("left", "fist"), right=None, rejected=[]),
-        0.2,
-        frame_size=FRAME,
-    )
-    assert SystemActionType.APP_SWITCH_END in [a.type for a in out.system_actions]
+    assert [a.type for a in back.system_actions] == [SystemActionType.TAB_PREV]
 
 
 def test_workspace_index_flick_vertical_cycles_browser_tabs():

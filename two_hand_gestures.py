@@ -285,8 +285,6 @@ class TwoHandGestureEngine:
         prev = self._left_pose
         self._left_pose = pose
         forced = self._forced_left_pose is not None
-        if pose != "app_swipe":
-            ended = self._stop_app_switcher()
         if pose == "ok":
             if forced or (prev != "ok" and self._edge_discrete("ok", timestamp)):
                 return ended + [SystemAction(SystemActionType.TOGGLE_LAUNCHER)], debug, feat
@@ -322,19 +320,17 @@ class TwoHandGestureEngine:
             return ended + actions, debug, feat
         if pose == "app_swipe":
             palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
-            actions = []
-            if forced or (prev != "app_swipe" and self._edge_discrete("app_swipe", timestamp)):
-                actions.append(SystemAction(SystemActionType.APP_SWITCH_HOLD))
-                self._app_switch_open = True
+            actions: list[SystemAction] = []
+            if prev != "app_swipe":
                 self._tab_anchor_x = palm_x
             elif self._tab_anchor_x is not None:
                 dx = palm_x - self._tab_anchor_x
                 step = max(40.0, 0.45 * feat.palm_scale)
-                if abs(dx) >= step and self._edge_discrete("app_step", timestamp, 0.22):
-                    kind = SystemActionType.APP_SWITCH if dx > 0 else SystemActionType.APP_SWITCH_PREV
+                if abs(dx) >= step and self._edge_discrete("tab_step", timestamp, 0.22):
+                    kind = SystemActionType.WORKSPACE_SWITCH if dx > 0 else SystemActionType.TAB_PREV
                     actions.append(SystemAction(kind))
                     self._tab_anchor_x = palm_x
-            return actions, debug, feat
+            return ended + actions, debug, feat
         self._tab_anchor_x = None
         self._tab_anchor_y = None
         if pose == "volume_set":
