@@ -1,26 +1,33 @@
 #!/bin/bash
-# Install a user systemd service that keeps only the wake-word mic running.
+# Install a user service so the wake-word mic starts at login/boot.
 # Interactive testing is still:  streamlit run app.py
 set -euo pipefail
 cd "$(dirname "$0")"
-UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-mkdir -p "$UNIT_DIR"
-PY="$(pwd)/.venv/bin/python"
+ROOT="$(pwd)"
+PY="$ROOT/.venv/bin/python"
 if [ ! -x "$PY" ]; then
   echo "Missing $PY — create the venv first."
   exit 1
 fi
+
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+AUTO_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+mkdir -p "$UNIT_DIR" "$AUTO_DIR"
+
+# WorkingDirectory must not be quoted (systemd treats quotes as part of the path).
+# ExecStart must quote each argv when the path contains spaces (else 203/EXEC).
 cat > "$UNIT_DIR/air-mouse-voice.service" <<EOF
 [Unit]
 Description=Air Mouse wake-word daemon
-After=default.target
+After=graphical-session.target pipewire.service
+Wants=pipewire.service
 
 [Service]
 Type=simple
-WorkingDirectory=$(pwd)
-ExecStart=$PY $(pwd)/voice_daemon.py
-Restart=on-failure
-RestartSec=3
+WorkingDirectory=$ROOT
+ExecStart="$PY" "$ROOT/voice_daemon.py"
+Restart=always
+RestartSec=5
 Environment=DISPLAY=${DISPLAY:-:0}
 Environment=XDG_RUNTIME_DIR=/run/user/$(id -u)
 Environment=WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
@@ -28,9 +35,25 @@ Environment=WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
 [Install]
 WantedBy=default.target
 EOF
+
+cat > "$AUTO_DIR/air-mouse-voice.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Air Mouse Voice Daemon
+Comment=Listen for wake/sleep and start hands-free mouse control
+Exec="$PY" "$ROOT/voice_daemon.py"
+X-GNOME-Autostart-enabled=true
+Terminal=false
+EOF
+
+loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 systemctl --user daemon-reload
-systemctl --user enable --now air-mouse-voice.service
-echo "Voice daemon enabled. Say wake / wake up buddy to start control, sleep to stop."
-echo "Status: systemctl --user status air-mouse-voice.service"
-echo "Logs:   tail -f \"$(pwd)/os-control.log\""
+systemctl --user enable air-mouse-voice.service
+systemctl --user restart air-mouse-voice.service
+sleep 1
+systemctl --user --no-pager --full status air-mouse-voice.service || true
+echo
+echo "Voice daemon is set to start whenever you log in (and at boot if linger is on)."
+echo "Say wake / wake up buddy to start control, sleep to stop."
+echo "Logs: tail -f \"$ROOT/os-control.log\""
 echo "UI test remains: streamlit run app.py"
