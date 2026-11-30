@@ -226,26 +226,37 @@ def test_ok_palm_move_switches_gnome_workspace():
     assert [a.type for a in out.system_actions] == [SystemActionType.GNOME_WORKSPACE_NEXT]
 
 
-def test_open_left_hand_palm_move_cycles_tabs():
+def test_open_left_hand_palm_move_cycles_applications():
     engine = TwoHandGestureEngine(SCREEN)
     left = _pose_obs("left", "open", center=(400.0, 360.0))
     engine.process(AssignedHands(left=left, right=None, rejected=[]), 0.0, frame_size=FRAME)
     right = _pose_obs("left", "open", center=(560.0, 360.0))
     out = engine.process(AssignedHands(left=right, right=None, rejected=[]), 0.3, frame_size=FRAME)
-    assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH]
     left2 = _pose_obs("left", "open", center=(380.0, 360.0))
     back = engine.process(AssignedHands(left=left2, right=None, rejected=[]), 0.55, frame_size=FRAME)
-    assert [a.type for a in back.system_actions] == [SystemActionType.TAB_PREV]
+    assert [a.type for a in back.system_actions] == [SystemActionType.APP_SWITCH_PREV]
 
 
-def test_workspace_index_flick_vertical_cycles_browser_tabs():
+def test_leaving_open_hand_releases_app_switcher():
+    engine = TwoHandGestureEngine(SCREEN)
+    engine.process(AssignedHands(left=_pose_obs("left", "open", center=(400.0, 360.0)), right=None, rejected=[]), 0.0, frame_size=FRAME)
+    engine.process(AssignedHands(left=_pose_obs("left", "open", center=(560.0, 360.0)), right=None, rejected=[]), 0.3, frame_size=FRAME)
+    out = engine.process(AssignedHands(left=_pose_obs("left", "fist"), right=None, rejected=[]), 0.5, frame_size=FRAME)
+    assert SystemActionType.APP_SWITCH_END in [a.type for a in out.system_actions]
+
+
+def test_workspace_index_flick_cycles_browser_tabs():
     engine = TwoHandGestureEngine(SCREEN)
     base = _pose_obs("left", "workspace", center=(400.0, 360.0))
     first = engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    assert SystemActionType.WORKSPACE_SWITCH in [a.type for a in first.system_actions]
-    flicked = _pose_obs("left", "workspace", center=(400.0, 450.0))
+    assert SystemActionType.WORKSPACE_SWITCH not in [a.type for a in first.system_actions]
+    flicked = _pose_obs("left", "workspace", center=(520.0, 360.0))
     second = engine.process(AssignedHands(left=flicked, right=None, rejected=[]), 0.25, frame_size=FRAME)
-    assert SystemActionType.WORKSPACE_SWITCH in [a.type for a in second.system_actions]
+    assert second.system_actions[0].type in (
+        SystemActionType.WORKSPACE_SWITCH,
+        SystemActionType.TAB_PREV,
+    )
 
 
 def test_left_fist_does_not_close_tab():

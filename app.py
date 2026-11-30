@@ -1012,10 +1012,11 @@ GESTURE_GUIDE = """
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
   <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
   <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
-  <div class="n">L</div><div class="a"><b>Left · OK / circle (thumb + index)</b><br>Super opens Overview; move the hand left/right to change GNOME workspaces</div>
+  <div class="n">L</div><div class="a"><b>Left · OK / circle then move left/right</b><br>Super opens Overview; swipe to change GNOME workspaces</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, flick index</b><br>Switch tabs in the focused app (Ctrl+Tab)</div>
+  <div class="n">L</div><div class="a"><b>Left · open hand, move left/right</b><br>Switch applications (Cursor, browser, …)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
-  <div class="n">L</div><div class="a"><b>Left · open hand</b><br>Move the whole hand left/right to switch tabs</div>
   <div class="n">L</div><div class="a"><b>Both · index fingers crossed as an X</b><br>Close the current tab or window (Ctrl+W)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>

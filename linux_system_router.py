@@ -198,10 +198,16 @@ class LinuxSystemRouter:
                 if not was_held:
                     time.sleep(0.22)
             elif action.type == SystemActionType.APP_SWITCH:
+                was_held = self._super_held
                 self._hold_super(True)
+                if not was_held:
+                    time.sleep(0.22)
                 self._tap_tab(False)
             elif action.type == SystemActionType.APP_SWITCH_PREV:
+                was_held = self._super_held
                 self._hold_super(True)
+                if not was_held:
+                    time.sleep(0.22)
                 self._tap_tab(True)
             elif action.type == SystemActionType.APP_SWITCH_END:
                 self._hold_super(False)

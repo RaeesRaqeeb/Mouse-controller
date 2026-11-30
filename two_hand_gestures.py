@@ -282,6 +282,8 @@ class TwoHandGestureEngine:
         prev = self._left_pose
         self._left_pose = pose
         forced = self._forced_left_pose is not None
+        if pose != "volume_set":
+            ended = self._stop_app_switcher()
         if pose == "ok":
             palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
             actions: list[SystemAction] = []
@@ -312,8 +314,7 @@ class TwoHandGestureEngine:
             index_x = float(assigned.left.landmarks_px[8, 0])
             index_y = float(assigned.left.landmarks_px[8, 1])
             actions: list[SystemAction] = []
-            if forced or (prev != "workspace" and self._edge_discrete("workspace", timestamp)):
-                actions.append(SystemAction(SystemActionType.WORKSPACE_SWITCH))
+            if prev != "workspace":
                 self._tab_anchor_x = index_x
                 self._tab_anchor_y = index_y
             elif self._tab_anchor_x is not None and self._tab_anchor_y is not None:
@@ -339,9 +340,10 @@ class TwoHandGestureEngine:
             elif self._tab_anchor_x is not None:
                 dx = palm_x - self._tab_anchor_x
                 step = max(40.0, 0.45 * feat.palm_scale)
-                if abs(dx) >= step and self._edge_discrete("tab_step", timestamp, 0.22):
-                    kind = SystemActionType.WORKSPACE_SWITCH if dx > 0 else SystemActionType.TAB_PREV
+                if abs(dx) >= step and self._edge_discrete("app_step", timestamp, 0.22):
+                    kind = SystemActionType.APP_SWITCH if dx > 0 else SystemActionType.APP_SWITCH_PREV
                     actions.append(SystemAction(kind))
+                    self._app_switch_open = True
                     self._tab_anchor_x = palm_x
                     return ended + actions, debug, feat
             if volume_unlocked:
