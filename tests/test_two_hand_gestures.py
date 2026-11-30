@@ -36,10 +36,6 @@ def _pose_obs(label: str, pose: str, center=(640.0, 400.0), L=100.0) -> HandObse
     elif pose == "workspace":
         lm = make_hand("point", center=center, L=L)
         lm[4] = lm[12].copy()
-    elif pose == "app_swipe":
-        lm = make_hand("open", center=center, L=L)
-        tucked = make_hand("fist", center=center, L=L)
-        lm[1:5] = tucked[1:5]
     elif pose == "close_peace":
         lm = make_hand("peace", center=center, L=L)
         mid = (lm[8] + lm[12]) / 2.0
@@ -211,24 +207,23 @@ def test_left_shaka_emits_lock_all_controls():
     assert [a.type for a in out.system_actions] == [SystemActionType.LOCK_ALL_CONTROLS]
 
 
-def test_app_swipe_pose_does_not_open_overview():
+def test_open_left_hand_does_not_open_overview():
     engine = TwoHandGestureEngine(SCREEN)
-    hand = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
+    hand = _pose_obs("left", "open", center=(400.0, 360.0))
     out = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0, frame_size=FRAME)
     types = [a.type for a in out.system_actions]
     assert SystemActionType.TOGGLE_LAUNCHER not in types
-    assert SystemActionType.APP_SWITCH_HOLD not in types
     assert types == []
 
 
-def test_app_swipe_palm_move_cycles_tabs():
+def test_open_left_hand_palm_move_cycles_tabs():
     engine = TwoHandGestureEngine(SCREEN)
-    left = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
+    left = _pose_obs("left", "open", center=(400.0, 360.0))
     engine.process(AssignedHands(left=left, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    right = _pose_obs("left", "app_swipe", center=(560.0, 360.0))
+    right = _pose_obs("left", "open", center=(560.0, 360.0))
     out = engine.process(AssignedHands(left=right, right=None, rejected=[]), 0.3, frame_size=FRAME)
     assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
-    left2 = _pose_obs("left", "app_swipe", center=(380.0, 360.0))
+    left2 = _pose_obs("left", "open", center=(380.0, 360.0))
     back = engine.process(AssignedHands(left=left2, right=None, rejected=[]), 0.55, frame_size=FRAME)
     assert [a.type for a in back.system_actions] == [SystemActionType.TAB_PREV]
 

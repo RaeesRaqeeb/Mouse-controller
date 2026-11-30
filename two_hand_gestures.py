@@ -89,7 +89,6 @@ _POSE_FSM = {
     "peace": FSMState.IDLE,
     "shaka": FSMState.CLUTCH,
     "workspace": FSMState.IDLE,
-    "app_swipe": FSMState.IDLE,
     "close_tab": FSMState.IDLE,
     "volume_set": FSMState.IDLE,
 }
@@ -229,8 +228,6 @@ class TwoHandGestureEngine:
             return "ok"
         if self._left_pose == "workspace" and pm <= rel and index:
             return "workspace"
-        if self._left_pose == "app_swipe" and index and middle and ring and pinky and not thumb:
-            return "app_swipe"
         if self._left_pose == "peace" and index and middle and not ring and not pinky:
             return "peace"
         if self._left_pose == "shaka" and thumb and pinky and not index and not middle and not ring:
@@ -244,8 +241,6 @@ class TwoHandGestureEngine:
             return "ok"
         if pm < thr and index and not ring and not pinky:
             return "workspace"
-        if index and middle and ring and pinky and not thumb:
-            return "app_swipe"
         if index and middle and not ring and not pinky and pi > thr:
             return "peace"
         if all(feat.fingers) and pi > thr:
@@ -318,10 +313,12 @@ class TwoHandGestureEngine:
                     self._tab_anchor_x = index_x
                     self._tab_anchor_y = index_y
             return ended + actions, debug, feat
-        if pose == "app_swipe":
+        if pose == "volume_set":
             palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
             actions: list[SystemAction] = []
-            if prev != "app_swipe":
+            if forced:
+                return ended + [SystemAction(SystemActionType.SET_VOLUME, value=40.0)], debug, feat
+            if prev != "volume_set":
                 self._tab_anchor_x = palm_x
             elif self._tab_anchor_x is not None:
                 dx = palm_x - self._tab_anchor_x
@@ -330,17 +327,14 @@ class TwoHandGestureEngine:
                     kind = SystemActionType.WORKSPACE_SWITCH if dx > 0 else SystemActionType.TAB_PREV
                     actions.append(SystemAction(kind))
                     self._tab_anchor_x = palm_x
-            return ended + actions, debug, feat
-        self._tab_anchor_x = None
-        self._tab_anchor_y = None
-        if pose == "volume_set":
-            if forced:
-                return ended + [SystemAction(SystemActionType.SET_VOLUME, value=40.0)], debug, feat
+                    return ended + actions, debug, feat
             if volume_unlocked:
                 span = max(1.20, 1e-6)
                 value = float(min(100.0, max(0.0, (feat.pinch_index - 0.20) / span * 100.0)))
-                return ended + [SystemAction(SystemActionType.SET_VOLUME, value=value)], debug, feat
-            return ended, debug, feat
+                actions.append(SystemAction(SystemActionType.SET_VOLUME, value=value))
+            return ended + actions, debug, feat
+        self._tab_anchor_x = None
+        self._tab_anchor_y = None
         return ended, debug, feat
 
     def _palm_anchor(self, lm: np.ndarray) -> tuple[float, float]:
