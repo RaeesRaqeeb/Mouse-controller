@@ -14,6 +14,20 @@ def _which_wpctl(cmd: str):
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
+def test_app_switch_holds_super_and_taps_tab(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.APP_SWITCH)])
+    assert mock_run.call_args_list[0].args[0] == ["xdotool", "keydown", "Super_L"]
+    assert mock_run.call_args_list[1].args[0] == ["xdotool", "key", "Tab"]
+    router.execute([SystemAction(SystemActionType.APP_SWITCH)])
+    assert mock_run.call_args_list[-1].args[0] == ["xdotool", "key", "Tab"]
+    router.execute([SystemAction(SystemActionType.APP_SWITCH_END)])
+    assert mock_run.call_args_list[-1].args[0] == ["xdotool", "keyup", "Super_L"]
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
 def test_workspace_switch_uses_ctrl_page_down(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None

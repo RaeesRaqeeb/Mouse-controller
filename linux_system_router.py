@@ -20,6 +20,7 @@ class LinuxSystemRouter:
                     e.EV_KEY: [
                         e.KEY_LEFTMETA,
                         e.KEY_TAB,
+                        e.KEY_LEFTSHIFT,
                         e.KEY_LEFTCTRL,
                         e.KEY_PAGEDOWN,
                         e.KEY_PAGEUP,
@@ -31,6 +32,7 @@ class LinuxSystemRouter:
             self._e = e
         except Exception:
             self._key_ui = None
+        self._super_held = False
 
     @property
     def volume_baseline(self) -> int | None:
@@ -111,6 +113,51 @@ class LinuxSystemRouter:
         self._key_ui.syn()
         return True
 
+    def _xdotool(self, *args: str) -> None:
+        subprocess.run(["xdotool", *args], check=True)
+
+    def _hold_super(self, down: bool) -> None:
+        if down == self._super_held:
+            return
+        if self._key_ui is not None and self._e is not None:
+            self._key_ui.write(self._e.EV_KEY, self._e.KEY_LEFTMETA, 1 if down else 0)
+            self._key_ui.syn()
+        elif shutil.which("ydotool"):
+            subprocess.run(
+                ["ydotool", "key", "--delay", "0", "super:1" if down else "super:0"],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            self._xdotool("keydown" if down else "keyup", "Super_L")
+        self._super_held = down
+
+    def _tap_tab(self, reverse: bool = False) -> None:
+        if self._key_ui is not None and self._e is not None:
+            e = self._e
+            if reverse:
+                self._key_ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 1)
+            self._key_ui.write(e.EV_KEY, e.KEY_TAB, 1)
+            self._key_ui.syn()
+            time.sleep(0.03)
+            self._key_ui.write(e.EV_KEY, e.KEY_TAB, 0)
+            if reverse:
+                self._key_ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 0)
+            self._key_ui.syn()
+            return
+        if shutil.which("ydotool"):
+            seq = "shift+tab" if reverse else "tab"
+            subprocess.run(
+                ["ydotool", "key", "--delay", "0", seq],
+                check=True,
+                capture_output=True,
+            )
+            return
+        self._xdotool("key", "shift+Tab" if reverse else "Tab")
+
+    def release_held(self) -> None:
+        self._hold_super(False)
+
     def _press_super(self, with_tab: bool = False) -> None:
         if self._emit_uinput_super(with_tab):
             return
@@ -145,6 +192,14 @@ class LinuxSystemRouter:
         for action in actions:
             if action.type == SystemActionType.TOGGLE_LAUNCHER:
                 self._press_super(False)
+            elif action.type == SystemActionType.APP_SWITCH:
+                self._hold_super(True)
+                self._tap_tab(False)
+            elif action.type == SystemActionType.APP_SWITCH_PREV:
+                self._hold_super(True)
+                self._tap_tab(True)
+            elif action.type == SystemActionType.APP_SWITCH_END:
+                self._hold_super(False)
             elif action.type == SystemActionType.WORKSPACE_SWITCH:
                 e = self._e
                 if e is not None:

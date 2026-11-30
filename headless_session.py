@@ -73,6 +73,7 @@ def main() -> int:
     finally:
         os_ctl.execute(gesture_engine.release())
         os_ctl.release_all()
+        system_router.release_held()
         cap.release()
     return 0
 

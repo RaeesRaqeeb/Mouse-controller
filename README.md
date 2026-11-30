@@ -92,8 +92,8 @@ pinch only arms after the fingers have been clearly apart.
   - OK sign -> toggle launcher
   - Peace sign -> unlock/lock volume slider
   - Shaka sign -> lock all hand controls
-  - Thumb + middle pinch with index up -> next tab (Ctrl+Page Down); flick index to keep cycling
-  - Closed fist -> close current tab (Ctrl+W)
+  - Thumb + middle pinch with index up -> OS app switcher (Super+Tab held); flick index left/right through every app, up/down through browser tabs
+  - Both index fingers crossed as an X -> close current tab/window (Ctrl+W)
   - Open hand after unlock -> adjust volume by thumb-index distance
 
 ### Current demo limitations

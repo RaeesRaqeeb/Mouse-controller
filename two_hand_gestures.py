@@ -30,6 +30,9 @@ class SystemActionType(str, Enum):
     LOCK_ALL_CONTROLS = "lock_all_controls"
     WORKSPACE_SWITCH = "workspace_switch"
     TAB_PREV = "tab_prev"
+    APP_SWITCH = "app_switch"
+    APP_SWITCH_PREV = "app_switch_prev"
+    APP_SWITCH_END = "app_switch_end"
     CLOSE_TAB = "close_tab"
     SET_VOLUME = "set_volume"
     ROLLBACK_VOLUME = "rollback_volume"
@@ -90,6 +93,20 @@ _POSE_FSM = {
 }
 
 _PALM_POINTS = (0, 5, 9, 13, 17)
+
+
+def indexes_form_x(left_lm: np.ndarray, right_lm: np.ndarray) -> bool:
+    """True when both index fingers cross like an X (tips near, directions not parallel)."""
+    l_dir = left_lm[8] - left_lm[5]
+    r_dir = right_lm[8] - right_lm[5]
+    ln = float(np.linalg.norm(l_dir))
+    rn = float(np.linalg.norm(r_dir))
+    if ln < 28.0 or rn < 28.0:
+        return False
+    if float(np.linalg.norm(left_lm[8] - right_lm[8])) > 160.0:
+        return False
+    cos = float(np.dot(l_dir, r_dir) / (ln * rn))
+    return cos < 0.35
 _DISCRETE_COOLDOWN_S = 0.60
 _POINTER_FREEZE_POSES = frozenset(
     {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
@@ -121,6 +138,8 @@ class TwoHandGestureEngine:
         self._right_click_held = False
         self._middle_click_held = False
         self._tab_anchor_x: float | None = None
+        self._tab_anchor_y: float | None = None
+        self._app_switch_open = False
 
     def update_config(self, **changes) -> None:
         self._mapper.update_config(**changes)
@@ -154,6 +173,12 @@ class TwoHandGestureEngine:
             return False
         self._last_discrete[name] = timestamp
         return True
+
+    def _stop_app_switcher(self) -> list[SystemAction]:
+        if not self._app_switch_open:
+            return []
+        self._app_switch_open = False
+        return [SystemAction(SystemActionType.APP_SWITCH_END)]
 
     def _classify_right(self, feat: HandFeatures, lm: np.ndarray) -> str:
         thumb, index, middle, ring, pinky = feat.fingers
@@ -202,8 +227,6 @@ class TwoHandGestureEngine:
             return "ok"
         if self._left_pose == "workspace" and pm <= rel and index:
             return "workspace"
-        if self._left_pose == "close_tab" and not any(feat.fingers):
-            return "close_tab"
         if self._left_pose == "peace" and index and middle and not ring and not pinky:
             return "peace"
         if self._left_pose == "shaka" and thumb and pinky and not index and not middle and not ring:
@@ -211,8 +234,6 @@ class TwoHandGestureEngine:
         if self._left_pose == "volume_set" and all(feat.fingers):
             return "volume_set"
 
-        if not any(feat.fingers):
-            return "close_tab"
         if thumb and pinky and not index and not middle and not ring:
             return "shaka"
         if pi < thr and middle and ring and pinky:
@@ -231,9 +252,25 @@ class TwoHandGestureEngine:
         timestamp: float,
         volume_unlocked: bool,
     ) -> tuple[list[SystemAction], dict[str, str], HandFeatures | None]:
+        ended: list[SystemAction] = []
         if assigned.left is None:
+            ended = self._stop_app_switcher()
             self._left_pose = "idle"
-            return [], {}, None
+            return ended, {}, None
+        if assigned.right is not None and self._forced_left_pose is None:
+            left_feat = extract_features(assigned.left.landmarks_px, self._left_detector)
+            right_feat = extract_features(assigned.right.landmarks_px, self._right_detector)
+            if (
+                left_feat.fingers[1]
+                and right_feat.fingers[1]
+                and indexes_form_x(assigned.left.landmarks_px, assigned.right.landmarks_px)
+            ):
+                ended = self._stop_app_switcher()
+                self._left_pose = "close_x"
+                debug = {"left_pose": "close_x"}
+                if self._edge_discrete("close_x", timestamp):
+                    return ended + [SystemAction(SystemActionType.CLOSE_TAB)], debug, left_feat
+                return ended, debug, left_feat
         pose = self._forced_left_pose
         feat = extract_features(assigned.left.landmarks_px, self._left_detector)
         if pose is None:
@@ -242,46 +279,55 @@ class TwoHandGestureEngine:
         prev = self._left_pose
         self._left_pose = pose
         forced = self._forced_left_pose is not None
+        if pose != "workspace":
+            ended = self._stop_app_switcher()
         if pose == "ok":
             if forced or (prev != "ok" and self._edge_discrete("ok", timestamp)):
-                return [SystemAction(SystemActionType.TOGGLE_LAUNCHER)], debug, feat
-            return [], debug, feat
+                return ended + [SystemAction(SystemActionType.TOGGLE_LAUNCHER)], debug, feat
+            return ended, debug, feat
         if pose == "peace":
             if forced or (prev != "peace" and self._edge_discrete("peace", timestamp)):
-                return [SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)], debug, feat
-            return [], debug, feat
+                return ended + [SystemAction(SystemActionType.TOGGLE_VOLUME_UNLOCK)], debug, feat
+            return ended, debug, feat
         if pose == "shaka":
             if forced or (prev != "shaka" and self._edge_discrete("shaka", timestamp)):
-                return [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)], debug, feat
-            return [], debug, feat
+                return ended + [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)], debug, feat
+            return ended, debug, feat
         if pose == "workspace":
             index_x = float(assigned.left.landmarks_px[8, 0])
+            index_y = float(assigned.left.landmarks_px[8, 1])
             actions: list[SystemAction] = []
             if forced or (prev != "workspace" and self._edge_discrete("workspace", timestamp)):
-                actions.append(SystemAction(SystemActionType.WORKSPACE_SWITCH))
+                actions.append(SystemAction(SystemActionType.APP_SWITCH))
+                self._app_switch_open = True
                 self._tab_anchor_x = index_x
-            elif self._tab_anchor_x is not None:
-                delta = index_x - self._tab_anchor_x
+                self._tab_anchor_y = index_y
+            elif self._tab_anchor_x is not None and self._tab_anchor_y is not None:
+                dx = index_x - self._tab_anchor_x
+                dy = index_y - self._tab_anchor_y
                 step = max(28.0, 0.35 * feat.palm_scale)
-                if abs(delta) >= step and self._edge_discrete("tab_step", timestamp, 0.18):
-                    kind = SystemActionType.TAB_PREV if delta > 0 else SystemActionType.WORKSPACE_SWITCH
-                    actions.append(SystemAction(kind))
+                if max(abs(dx), abs(dy)) >= step and self._edge_discrete("tab_step", timestamp, 0.18):
+                    if abs(dx) >= abs(dy):
+                        kind = SystemActionType.APP_SWITCH_PREV if dx > 0 else SystemActionType.APP_SWITCH
+                        actions.append(SystemAction(kind))
+                    else:
+                        actions.extend(self._stop_app_switcher())
+                        kind = SystemActionType.TAB_PREV if dy < 0 else SystemActionType.WORKSPACE_SWITCH
+                        actions.append(SystemAction(kind))
                     self._tab_anchor_x = index_x
+                    self._tab_anchor_y = index_y
             return actions, debug, feat
         self._tab_anchor_x = None
-        if pose == "close_tab":
-            if forced or (prev != "close_tab" and self._edge_discrete("close_tab", timestamp)):
-                return [SystemAction(SystemActionType.CLOSE_TAB)], debug, feat
-            return [], debug, feat
+        self._tab_anchor_y = None
         if pose == "volume_set":
             if forced:
-                return [SystemAction(SystemActionType.SET_VOLUME, value=40.0)], debug, feat
+                return ended + [SystemAction(SystemActionType.SET_VOLUME, value=40.0)], debug, feat
             if volume_unlocked:
                 span = max(1.20, 1e-6)
                 value = float(min(100.0, max(0.0, (feat.pinch_index - 0.20) / span * 100.0)))
-                return [SystemAction(SystemActionType.SET_VOLUME, value=value)], debug, feat
-            return [], debug, feat
-        return [], debug, feat
+                return ended + [SystemAction(SystemActionType.SET_VOLUME, value=value)], debug, feat
+            return ended, debug, feat
+        return ended, debug, feat
 
     def _palm_anchor(self, lm: np.ndarray) -> tuple[float, float]:
         pts = lm[list(_PALM_POINTS)]

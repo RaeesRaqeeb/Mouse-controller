@@ -1015,8 +1015,8 @@ GESTURE_GUIDE = """
   <div class="n">L</div><div class="a"><b>Left · OK sign</b><br>Toggle launcher (baton: left becomes mouse)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
-  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Next tab (Ctrl+Page Down). Flick the index left/right to walk every tab</div>
-  <div class="n">L</div><div class="a"><b>Left · closed fist</b><br>Close the current tab (Ctrl+W)</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>OS app switcher (hold Super+Tab). Flick index left/right for every open app; flick up/down for browser tabs</div>
+  <div class="n">L</div><div class="a"><b>Both · index fingers crossed as an X</b><br>Close the current tab or window (Ctrl+W)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
 <div class="am-foot">Starts <b>DISARMED</b> until you say <b>wake</b> or press Arm.
@@ -1126,6 +1126,7 @@ def apply_voice_commands(
         if not live:
             os_ctl.execute(gesture_engine.release())
             os_ctl.release_all()
+            system_router.release_held()
             system_router.adopt_volume_baseline(gate.state.volume_baseline)
             try:
                 system_router.rollback_volume()
@@ -1485,6 +1486,7 @@ def main() -> None:
         os_ctl.execute(gesture_engine.release())
         os_ctl.execute(engine.release())
         os_ctl.release_all()
+        system_router.release_held()
 
 
 if __name__ == "__main__":
