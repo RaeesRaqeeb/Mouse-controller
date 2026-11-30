@@ -36,6 +36,10 @@ def _pose_obs(label: str, pose: str, center=(640.0, 400.0), L=100.0) -> HandObse
     elif pose == "workspace":
         lm = make_hand("point", center=center, L=L)
         lm[4] = lm[12].copy()
+    elif pose == "app_swipe":
+        lm = make_hand("open", center=center, L=L)
+        tucked = make_hand("fist", center=center, L=L)
+        lm[1:5] = tucked[1:5]
     elif pose == "close_peace":
         lm = make_hand("peace", center=center, L=L)
         mid = (lm[8] + lm[12]) / 2.0
@@ -207,44 +211,48 @@ def test_left_shaka_emits_lock_all_controls():
     assert [a.type for a in out.system_actions] == [SystemActionType.LOCK_ALL_CONTROLS]
 
 
-def test_left_workspace_emits_app_switch():
-    engine = TwoHandGestureEngine(screen_size=(1920, 1080))
-    engine._debug_force_left_pose("workspace")
-    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
-    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH]
-
-
-def test_workspace_index_flick_cycles_os_apps():
+def test_app_swipe_pose_holds_switcher_without_toggling():
     engine = TwoHandGestureEngine(SCREEN)
-    base = _pose_obs("left", "workspace", center=(400.0, 360.0))
-    first = engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    assert [a.type for a in first.system_actions] == [SystemActionType.APP_SWITCH]
-    moved = _pose_obs("left", "workspace", center=(400.0, 360.0))
-    px = moved.landmarks_px.copy()
-    px[8] = px[8] + np.array([90.0, 0.0])
-    flicked = replace(moved, landmarks_px=px)
-    second = engine.process(AssignedHands(left=flicked, right=None, rejected=[]), 0.25, frame_size=FRAME)
-    assert [a.type for a in second.system_actions] == [SystemActionType.APP_SWITCH_PREV]
+    hand = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
+    out = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH_HOLD]
+
+
+def test_app_swipe_palm_move_cycles_os_apps():
+    engine = TwoHandGestureEngine(SCREEN)
+    left = _pose_obs("left", "app_swipe", center=(400.0, 360.0))
+    engine.process(AssignedHands(left=left, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    right = _pose_obs("left", "app_swipe", center=(560.0, 360.0))
+    out = engine.process(AssignedHands(left=right, right=None, rejected=[]), 0.3, frame_size=FRAME)
+    assert [a.type for a in out.system_actions] == [SystemActionType.APP_SWITCH]
+    left2 = _pose_obs("left", "app_swipe", center=(380.0, 360.0))
+    back = engine.process(AssignedHands(left=left2, right=None, rejected=[]), 0.55, frame_size=FRAME)
+    assert [a.type for a in back.system_actions] == [SystemActionType.APP_SWITCH_PREV]
+
+
+def test_leaving_app_swipe_releases_app_switcher():
+    engine = TwoHandGestureEngine(SCREEN)
+    engine.process(
+        AssignedHands(left=_pose_obs("left", "app_swipe"), right=None, rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    out = engine.process(
+        AssignedHands(left=_pose_obs("left", "fist"), right=None, rejected=[]),
+        0.2,
+        frame_size=FRAME,
+    )
+    assert SystemActionType.APP_SWITCH_END in [a.type for a in out.system_actions]
 
 
 def test_workspace_index_flick_vertical_cycles_browser_tabs():
     engine = TwoHandGestureEngine(SCREEN)
     base = _pose_obs("left", "workspace", center=(400.0, 360.0))
-    engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    first = engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    assert SystemActionType.WORKSPACE_SWITCH in [a.type for a in first.system_actions]
     flicked = _pose_obs("left", "workspace", center=(400.0, 450.0))
     second = engine.process(AssignedHands(left=flicked, right=None, rejected=[]), 0.25, frame_size=FRAME)
-    types = [a.type for a in second.system_actions]
-    assert SystemActionType.APP_SWITCH_END in types
-    assert SystemActionType.WORKSPACE_SWITCH in types
-
-
-def test_leaving_workspace_releases_app_switcher():
-    engine = TwoHandGestureEngine(SCREEN)
-    engine._debug_force_left_pose("workspace")
-    engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
-    engine._debug_force_left_pose("idle")
-    out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.2)
-    assert SystemActionType.APP_SWITCH_END in [a.type for a in out.system_actions]
+    assert SystemActionType.WORKSPACE_SWITCH in [a.type for a in second.system_actions]
 
 
 def test_left_fist_does_not_close_tab():

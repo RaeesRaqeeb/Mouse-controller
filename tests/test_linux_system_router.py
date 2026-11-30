@@ -17,9 +17,10 @@ def _which_wpctl(cmd: str):
 def test_app_switch_holds_super_and_taps_tab(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None
-    router.execute([SystemAction(SystemActionType.APP_SWITCH)])
+    router.execute([SystemAction(SystemActionType.APP_SWITCH_HOLD)])
     assert mock_run.call_args_list[0].args[0] == ["xdotool", "keydown", "Super_L"]
-    assert mock_run.call_args_list[1].args[0] == ["xdotool", "key", "Tab"]
+    router.execute([SystemAction(SystemActionType.APP_SWITCH)])
+    assert mock_run.call_args_list[-1].args[0] == ["xdotool", "key", "Tab"]
     router.execute([SystemAction(SystemActionType.APP_SWITCH)])
     assert mock_run.call_args_list[-1].args[0] == ["xdotool", "key", "Tab"]
     router.execute([SystemAction(SystemActionType.APP_SWITCH_END)])

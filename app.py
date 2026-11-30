@@ -1015,7 +1015,8 @@ GESTURE_GUIDE = """
   <div class="n">L</div><div class="a"><b>Left · OK sign</b><br>Toggle launcher (baton: left becomes mouse)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
-  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>OS app switcher (hold Super+Tab). Flick index left/right for every open app; flick up/down for browser tabs</div>
+  <div class="n">L</div><div class="a"><b>Left · four fingers open, thumb tucked</b><br>Move the whole hand left/right to walk every open app</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Browser tabs (Ctrl+Page). Flick the index to keep cycling</div>
   <div class="n">L</div><div class="a"><b>Both · index fingers crossed as an X</b><br>Close the current tab or window (Ctrl+W)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>

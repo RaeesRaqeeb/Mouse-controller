@@ -192,6 +192,11 @@ class LinuxSystemRouter:
         for action in actions:
             if action.type == SystemActionType.TOGGLE_LAUNCHER:
                 self._press_super(False)
+            elif action.type == SystemActionType.APP_SWITCH_HOLD:
+                was_held = self._super_held
+                self._hold_super(True)
+                if not was_held:
+                    time.sleep(0.22)
             elif action.type == SystemActionType.APP_SWITCH:
                 self._hold_super(True)
                 self._tap_tab(False)
