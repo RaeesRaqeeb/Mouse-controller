@@ -29,6 +29,8 @@ class SystemActionType(str, Enum):
     TOGGLE_VOLUME_UNLOCK = "toggle_volume_unlock"
     LOCK_ALL_CONTROLS = "lock_all_controls"
     WORKSPACE_SWITCH = "workspace_switch"
+    TAB_PREV = "tab_prev"
+    CLOSE_TAB = "close_tab"
     SET_VOLUME = "set_volume"
     ROLLBACK_VOLUME = "rollback_volume"
 
@@ -83,6 +85,7 @@ _POSE_FSM = {
     "peace": FSMState.IDLE,
     "shaka": FSMState.CLUTCH,
     "workspace": FSMState.IDLE,
+    "close_tab": FSMState.IDLE,
     "volume_set": FSMState.IDLE,
 }
 
@@ -117,6 +120,7 @@ class TwoHandGestureEngine:
         self._pinch_t0 = 0.0
         self._right_click_held = False
         self._middle_click_held = False
+        self._tab_anchor_x: float | None = None
 
     def update_config(self, **changes) -> None:
         self._mapper.update_config(**changes)
@@ -144,9 +148,9 @@ class TwoHandGestureEngine:
         self._scroll_anchor = None
         return actions
 
-    def _edge_discrete(self, name: str, timestamp: float) -> bool:
+    def _edge_discrete(self, name: str, timestamp: float, cooldown: float = _DISCRETE_COOLDOWN_S) -> bool:
         last = self._last_discrete.get(name, -1e9)
-        if timestamp - last < _DISCRETE_COOLDOWN_S:
+        if timestamp - last < cooldown:
             return False
         self._last_discrete[name] = timestamp
         return True
@@ -198,6 +202,8 @@ class TwoHandGestureEngine:
             return "ok"
         if self._left_pose == "workspace" and pm <= rel and index:
             return "workspace"
+        if self._left_pose == "close_tab" and not any(feat.fingers):
+            return "close_tab"
         if self._left_pose == "peace" and index and middle and not ring and not pinky:
             return "peace"
         if self._left_pose == "shaka" and thumb and pinky and not index and not middle and not ring:
@@ -205,6 +211,8 @@ class TwoHandGestureEngine:
         if self._left_pose == "volume_set" and all(feat.fingers):
             return "volume_set"
 
+        if not any(feat.fingers):
+            return "close_tab"
         if thumb and pinky and not index and not middle and not ring:
             return "shaka"
         if pi < thr and middle and ring and pinky:
@@ -247,8 +255,23 @@ class TwoHandGestureEngine:
                 return [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)], debug, feat
             return [], debug, feat
         if pose == "workspace":
+            index_x = float(assigned.left.landmarks_px[8, 0])
+            actions: list[SystemAction] = []
             if forced or (prev != "workspace" and self._edge_discrete("workspace", timestamp)):
-                return [SystemAction(SystemActionType.WORKSPACE_SWITCH)], debug, feat
+                actions.append(SystemAction(SystemActionType.WORKSPACE_SWITCH))
+                self._tab_anchor_x = index_x
+            elif self._tab_anchor_x is not None:
+                delta = index_x - self._tab_anchor_x
+                step = max(28.0, 0.35 * feat.palm_scale)
+                if abs(delta) >= step and self._edge_discrete("tab_step", timestamp, 0.18):
+                    kind = SystemActionType.TAB_PREV if delta > 0 else SystemActionType.WORKSPACE_SWITCH
+                    actions.append(SystemAction(kind))
+                    self._tab_anchor_x = index_x
+            return actions, debug, feat
+        self._tab_anchor_x = None
+        if pose == "close_tab":
+            if forced or (prev != "close_tab" and self._edge_discrete("close_tab", timestamp)):
+                return [SystemAction(SystemActionType.CLOSE_TAB)], debug, feat
             return [], debug, feat
         if pose == "volume_set":
             if forced:

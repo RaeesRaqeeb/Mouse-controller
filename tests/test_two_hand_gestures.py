@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 
 from gestures import ActionType, GestureEngine
@@ -31,6 +33,9 @@ def _pose_obs(label: str, pose: str, center=(640.0, 400.0), L=100.0) -> HandObse
     elif pose == "ring_pinch":
         lm = make_hand("fist", center=center, L=L)
         lm[4] = lm[16].copy()
+    elif pose == "workspace":
+        lm = make_hand("point", center=center, L=L)
+        lm[4] = lm[12].copy()
     elif pose == "close_peace":
         lm = make_hand("peace", center=center, L=L)
         mid = (lm[8] + lm[12]) / 2.0
@@ -207,6 +212,29 @@ def test_left_workspace_emits_workspace_switch():
     engine._debug_force_left_pose("workspace")
     out = engine.process(AssignedHands(left=_obs("left", 0.25, 0.40), right=None, rejected=[]), 0.0)
     assert [a.type for a in out.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+
+
+def test_workspace_index_flick_cycles_tabs():
+    engine = TwoHandGestureEngine(SCREEN)
+    base = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    first = engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    assert [a.type for a in first.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+    moved = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    px = moved.landmarks_px.copy()
+    px[8] = px[8] + np.array([90.0, 0.0])
+    flicked = replace(moved, landmarks_px=px)
+    second = engine.process(AssignedHands(left=flicked, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in second.system_actions] == [SystemActionType.TAB_PREV]
+
+
+def test_left_fist_emits_close_tab():
+    engine = TwoHandGestureEngine(SCREEN)
+    out = engine.process(
+        AssignedHands(left=_pose_obs("left", "fist"), right=None, rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    assert [a.type for a in out.system_actions] == [SystemActionType.CLOSE_TAB]
 
 
 def test_left_hand_never_moves_the_cursor():

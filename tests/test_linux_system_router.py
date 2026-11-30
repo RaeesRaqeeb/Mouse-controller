@@ -14,6 +14,33 @@ def _which_wpctl(cmd: str):
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
+def test_workspace_switch_uses_ctrl_page_down(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.WORKSPACE_SWITCH)])
+    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+Next"], check=True)
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
+def test_tab_prev_uses_ctrl_page_up(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.TAB_PREV)])
+    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+Prior"], check=True)
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
+def test_close_tab_uses_ctrl_w(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.CLOSE_TAB)])
+    mock_run.assert_called_once_with(["xdotool", "key", "ctrl+w"], check=True)
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
 def test_launcher_toggle_uses_super_key(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None

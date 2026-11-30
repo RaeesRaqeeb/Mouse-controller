@@ -16,7 +16,16 @@ class LinuxSystemRouter:
             from evdev import UInput, ecodes as e
 
             self._key_ui = UInput(
-                events={e.EV_KEY: [e.KEY_LEFTMETA, e.KEY_TAB]},
+                events={
+                    e.EV_KEY: [
+                        e.KEY_LEFTMETA,
+                        e.KEY_TAB,
+                        e.KEY_LEFTCTRL,
+                        e.KEY_PAGEDOWN,
+                        e.KEY_PAGEUP,
+                        e.KEY_W,
+                    ]
+                },
                 name="Air Mouse Keys",
             )
             self._e = e
@@ -77,6 +86,31 @@ class LinuxSystemRouter:
             return
         subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%"], check=True)
 
+    def _press_combo(self, xdotool_combo: str, ydotool_seq: str, *key_codes: int) -> None:
+        if self._emit_uinput_keys(*key_codes):
+            return
+        if shutil.which("ydotool"):
+            subprocess.run(
+                ["ydotool", "key", "--delay", "0", ydotool_seq],
+                check=True,
+                capture_output=True,
+            )
+            return
+        subprocess.run(["xdotool", "key", xdotool_combo], check=True)
+
+    def _emit_uinput_keys(self, *codes: int) -> bool:
+        if self._key_ui is None or self._e is None or not codes:
+            return False
+        e = self._e
+        for code in codes:
+            self._key_ui.write(e.EV_KEY, code, 1)
+        self._key_ui.syn()
+        time.sleep(0.03)
+        for code in reversed(codes):
+            self._key_ui.write(e.EV_KEY, code, 0)
+        self._key_ui.syn()
+        return True
+
     def _press_super(self, with_tab: bool = False) -> None:
         if self._emit_uinput_super(with_tab):
             return
@@ -112,7 +146,23 @@ class LinuxSystemRouter:
             if action.type == SystemActionType.TOGGLE_LAUNCHER:
                 self._press_super(False)
             elif action.type == SystemActionType.WORKSPACE_SWITCH:
-                self._press_super(True)
+                e = self._e
+                if e is not None:
+                    self._press_combo("ctrl+Next", "ctrl+pagedown", e.KEY_LEFTCTRL, e.KEY_PAGEDOWN)
+                else:
+                    self._press_combo("ctrl+Next", "ctrl+pagedown")
+            elif action.type == SystemActionType.TAB_PREV:
+                e = self._e
+                if e is not None:
+                    self._press_combo("ctrl+Prior", "ctrl+pageup", e.KEY_LEFTCTRL, e.KEY_PAGEUP)
+                else:
+                    self._press_combo("ctrl+Prior", "ctrl+pageup")
+            elif action.type == SystemActionType.CLOSE_TAB:
+                e = self._e
+                if e is not None:
+                    self._press_combo("ctrl+w", "ctrl+w", e.KEY_LEFTCTRL, e.KEY_W)
+                else:
+                    self._press_combo("ctrl+w", "ctrl+w")
             elif action.type == SystemActionType.SET_VOLUME and action.value is not None:
                 if self._volume_baseline is None:
                     self._volume_baseline = self.current_volume_percent()

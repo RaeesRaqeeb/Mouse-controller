@@ -1015,7 +1015,8 @@ GESTURE_GUIDE = """
   <div class="n">L</div><div class="a"><b>Left · OK sign</b><br>Toggle launcher (baton: left becomes mouse)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
-  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Super+Tab</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up</b><br>Next tab (Ctrl+Page Down). Flick the index left/right to walk every tab</div>
+  <div class="n">L</div><div class="a"><b>Left · closed fist</b><br>Close the current tab (Ctrl+W)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
 <div class="am-foot">Starts <b>DISARMED</b> until you say <b>wake</b> or press Arm.
