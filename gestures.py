@@ -8,8 +8,8 @@ and emits a list of abstract ``Action`` objects that ``app.py`` executes.
 Gesture map
 -----------
 1. Index up, others curled         -> cursor tracking (1€-filtered)
-2. Index+Thumb quick pinch         -> left click (fires on release)
-3. Index+Thumb pinch held > 0.40 s -> drag (mouseDown ... mouseUp on release)
+2. Index+Thumb quick pinch         -> click (fires on release)
+3. Index+Thumb pinch held > 2.5 s  -> drag (mouseDown ... mouseUp on release)
 4. Middle+Thumb pinch, index up    -> right click (0.6 s cooldown)
 5. Index+Middle up (peace sign)    -> continuous vertical scroll
 6. All five fingers open           -> clutch: freeze cursor, release any drag
@@ -134,14 +134,14 @@ class GestureConfig:
     pinch_threshold: float = 0.26
     pre_click_factor: float = 1.25     # pre-pinch velocity deadband
     release_factor: float = 1.15       # hysteresis for releasing a pinch
-    hold_time: float = 0.40            # s, pinch hold that becomes a drag
+    hold_time: float = 2.50            # s, pinch hold that becomes a drag
     right_click_cooldown: float = 0.60  # s
     scroll_sensitivity: float = 18.0   # lines / s at one palm-length past the deadzone (x2)
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored
     scroll_anchor_hold: float = 0.35   # s a broken peace sign keeps its scroll anchor
     roi_margin: float = 0.22           # fraction of frame trimmed left/right (larger = less hand travel)
     roi_bottom_pad: float = 0.05       # unused unless roi_placement is bottom
-    roi_placement: str = "center"      # "center" or "bottom"
+    roi_placement: str = "center"      # "center", "bottom", or "hand"
     box_tolerance: float = 0.06        # fraction of frame outside the box still tracked (edge pinning)
     frame_edge_margin: float = 0.01    # landmarks closer than this to the frame edge = hand cut off
     out_of_box_drag_release: float = 0.5  # s outside the box before an active drag is dropped
@@ -344,10 +344,29 @@ class GestureEngine:
     def dragging(self) -> bool:
         return self._dragging
 
-    def roi(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
+    def mapping_roi(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
+        """Stable camera-to-screen region. Independent of a hand-following overlay."""
+        m = self.config.roi_margin
+        return (int(frame_w * m), int(frame_h * m), int(frame_w * (1.0 - m)), int(frame_h * (1.0 - m)))
+
+    def roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> Tuple[int, int, int, int]:
         m = self.config.roi_margin
         x0 = int(frame_w * m)
         x1 = int(frame_w * (1.0 - m))
+        if self.config.roi_placement == "hand" and origin is not None:
+            bw = max(int(frame_w * (1.0 - 2.0 * m)), 1)
+            bh = max(int(frame_h * (1.0 - 2.0 * m)), 1)
+            cx, cy = origin
+            hx = int(round(cx - bw / 2.0))
+            hy = int(round(cy - bh / 2.0))
+            hx = max(0, min(hx, frame_w - bw))
+            hy = max(0, min(hy, frame_h - bh))
+            return (hx, hy, hx + bw, hy + bh)
         if self.config.roi_placement != "bottom":
             return (x0, int(frame_h * m), x1, int(frame_h * (1.0 - m)))
         box_h = max(int(frame_h * (1.0 - 2.0 * m)), 1)
@@ -361,7 +380,10 @@ class GestureEngine:
 
     def map_to_screen(self, x: float, y: float, frame_w: int, frame_h: int) -> Tuple[float, float]:
         """Map a frame pixel inside the ROI onto absolute screen coordinates (clamped)."""
-        x0, y0, x1, y1 = self.roi(frame_w, frame_h)
+        if self.config.roi_placement == "hand":
+            x0, y0, x1, y1 = self.mapping_roi(frame_w, frame_h)
+        else:
+            x0, y0, x1, y1 = self.roi(frame_w, frame_h)
         nx = min(max((x - x0) / max(x1 - x0, 1), 0.0), 1.0)
         ny = min(max((y - y0) / max(y1 - y0, 1), 0.0), 1.0)
         return nx * (self.screen_w - 1), ny * (self.screen_h - 1)

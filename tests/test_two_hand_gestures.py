@@ -64,6 +64,61 @@ def test_right_index_thumb_pinch_emits_mouse_down_then_hold():
     assert hold.debug_state.get("right_pose") == "drag_hold"
 
 
+def test_roi_box_follows_the_right_hand():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(SCREEN, GestureConfig(roi_margin=0.32, roi_placement="hand"))
+    left = engine.process(
+        AssignedHands(left=None, right=_obs("right", 0.30, 0.55), rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    right = engine.process(
+        AssignedHands(left=None, right=_obs("right", 0.75, 0.55), rejected=[]),
+        0.1,
+        frame_size=FRAME,
+    )
+    lx0, ly0, lx1, ly1 = left.roi_px
+    rx0, ry0, rx1, ry1 = right.roi_px
+    assert (lx0 + lx1) / 2 < (rx0 + rx1) / 2 - 100
+    assert abs((ly0 + ly1) / 2 - 0.55 * FRAME[1]) < 40
+    assert abs((ry0 + ry1) / 2 - 0.55 * FRAME[1]) < 40
+
+
+def test_quick_index_thumb_pinch_is_right_click_not_drag():
+    engine = TwoHandGestureEngine(SCREEN)
+    pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
+    engine.process(pinch, 0.0, frame_size=FRAME)
+    engine.process(pinch, 0.2, frame_size=FRAME)
+    opened = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]),
+        0.4,
+        frame_size=FRAME,
+    )
+    types = [a.type for a in opened.mouse_actions]
+    assert ActionType.RIGHT_CLICK in types
+    assert ActionType.MOUSE_DOWN not in types
+    assert ActionType.MOUSE_UP not in types
+
+
+def test_index_thumb_pinch_drag_only_after_hold():
+    engine = TwoHandGestureEngine(SCREEN)
+    pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
+    early = engine.process(pinch, 0.0, frame_size=FRAME)
+    assert ActionType.MOUSE_DOWN not in [a.type for a in early.mouse_actions]
+    mid = engine.process(pinch, 1.0, frame_size=FRAME)
+    assert ActionType.MOUSE_DOWN not in [a.type for a in mid.mouse_actions]
+    armed = engine.process(pinch, 2.6, frame_size=FRAME)
+    assert ActionType.MOUSE_DOWN in [a.type for a in armed.mouse_actions]
+    hold = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "pinch", center=(700.0, 400.0)), rejected=[]),
+        2.7,
+        frame_size=FRAME,
+    )
+    assert ActionType.MOVE in [a.type for a in hold.mouse_actions]
+    assert ActionType.MOUSE_UP not in [a.type for a in hold.mouse_actions]
+
+
 def test_right_middle_pinch_emits_single_right_click():
     engine = TwoHandGestureEngine(screen_size=(1920, 1080))
     engine._debug_force_right_pose("right_click")
@@ -117,9 +172,12 @@ def test_pinch_drag_emits_move_while_held():
     engine = TwoHandGestureEngine(screen_size=(1920, 1080))
     engine._debug_force_right_pose("pinch")
     out = engine.process(AssignedHands(left=None, right=_obs("right", 0.70, 0.40), rejected=[]), 0.5)
-    assert ActionType.MOUSE_DOWN in [a.type for a in out.mouse_actions]
-    assert ActionType.MOVE in [a.type for a in out.mouse_actions]
+    assert ActionType.MOUSE_DOWN not in [a.type for a in out.mouse_actions]
     assert out.pointer_owner == "right"
+    engine.process(AssignedHands(left=None, right=_obs("right", 0.70, 0.40), rejected=[]), 3.1)
+    hold = engine.process(AssignedHands(left=None, right=_obs("right", 0.71, 0.41), rejected=[]), 3.2)
+    assert ActionType.MOUSE_DOWN in [a.type for a in hold.mouse_actions] or engine._dragging
+    assert ActionType.MOVE in [a.type for a in hold.mouse_actions]
 
 
 def test_left_ok_emits_toggle_launcher():
@@ -237,13 +295,12 @@ def test_open_hand_move_uses_roi_screen_mapping_not_wrist_pixels():
     assert 0 <= moves[0].y < SCREEN[1]
 
 
-def test_landmark_pinch_emits_mouse_down_and_move():
+def test_landmark_pinch_does_not_mouse_down_immediately():
     engine = TwoHandGestureEngine(screen_size=SCREEN)
     assigned = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
     out = engine.process(assigned, 0.0, frame_size=FRAME)
     types = [a.type for a in out.mouse_actions]
-    assert ActionType.MOUSE_DOWN in types
-    assert ActionType.MOVE in types
+    assert ActionType.MOUSE_DOWN not in types
 
 
 def test_landmark_fist_emits_no_move():

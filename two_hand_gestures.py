@@ -114,6 +114,7 @@ class TwoHandGestureEngine:
         self._scroll_palm = 1.0
         self._had_pointer = False
         self._pinch_entry = False
+        self._pinch_t0 = 0.0
         self._right_click_held = False
         self._middle_click_held = False
 
@@ -137,6 +138,7 @@ class TwoHandGestureEngine:
             actions.append(Action(ActionType.MOUSE_UP, *self._cursor))
         self._dragging = False
         self._pinch_entry = False
+        self._pinch_t0 = 0.0
         self._right_click_held = False
         self._middle_click_held = False
         self._scroll_anchor = None
@@ -277,9 +279,11 @@ class TwoHandGestureEngine:
             fx = self._fx(mx, timestamp)
             fy = self._fy(my, timestamp)
             self._cursor = self._mapper._clamp(fx, fy)
-        in_box = self._mapper.tip_in_box(palm[0], palm[1], frame_w, frame_h) and not self._mapper.hand_cut_off(
-            lm, frame_w, frame_h
-        )
+        cut_off = self._mapper.hand_cut_off(lm, frame_w, frame_h)
+        if self.config.roi_placement == "hand":
+            in_box = not cut_off
+        else:
+            in_box = self._mapper.tip_in_box(palm[0], palm[1], frame_w, frame_h) and not cut_off
         return self._cursor, (int(round(palm[0])), int(round(palm[1]))), in_box
 
     def _scroll_amount(self, lm: np.ndarray, feat: HandFeatures, timestamp: float) -> float:
@@ -314,9 +318,11 @@ class TwoHandGestureEngine:
         if use_right_poses and self._forced_right_pose is None:
             pose = self._classify_right(feat, hand.landmarks_px)
         self._right_pose = pose if use_right_poses else self._right_pose
-        freeze = use_right_poses and pose in _POINTER_FREEZE_POSES
+        freeze = use_right_poses and (
+            pose in _POINTER_FREEZE_POSES or (pose == "pinch" and not self._dragging)
+        )
         cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h, freeze=freeze)
-        roi = self._mapper.roi(frame_w, frame_h)
+        roi = self._mapper.roi(frame_w, frame_h, origin=tip_px)
 
         mouse: list[Action] = []
         if use_right_poses and pose == "fist":
@@ -326,11 +332,21 @@ class TwoHandGestureEngine:
             self._pinch_entry = True
             mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
-        elif use_right_poses and pose in ("drag_hold", "pinch"):
+        elif use_right_poses and pose in ("drag_hold",):
             if not self._dragging:
                 self._dragging = True
                 mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
+        elif use_right_poses and pose == "pinch":
+            if not self._pinch_entry:
+                self._pinch_entry = True
+                self._pinch_t0 = timestamp
+            held = timestamp - self._pinch_t0
+            if held >= self.config.hold_time:
+                if not self._dragging:
+                    self._dragging = True
+                    mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
+                mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose == "right_click":
             if self._forced_right_pose == "right_click":
                 mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
@@ -359,10 +375,13 @@ class TwoHandGestureEngine:
                 pose = "scroll_down"
                 mouse.append(Action(ActionType.SCROLL, amount=amount))
         else:
-            if self._dragging and use_right_poses:
+            if use_right_poses and self._pinch_entry and not self._dragging:
+                mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
+            elif self._dragging and use_right_poses:
                 mouse.append(Action(ActionType.MOUSE_UP, *cursor))
-                self._dragging = False
-                self._pinch_entry = False
+            self._dragging = False
+            self._pinch_entry = False
+            self._pinch_t0 = 0.0
             if pose != "fist":
                 mouse.append(Action(ActionType.MOVE, *cursor))
             self._scroll_anchor = None

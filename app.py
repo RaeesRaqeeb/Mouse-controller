@@ -1006,7 +1006,8 @@ CSS = """
 GESTURE_GUIDE = """
 <div class="am-g">
   <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
-  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch</b><br>Hold and move to select text or drag files; open the hand to drop</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Right click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch held ~2.5 s</b><br>Then move to select text or drag; open the hand to drop</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
   <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
@@ -1225,7 +1226,7 @@ def main() -> None:
 
         st.markdown("### Tuning")
         margin = st.slider("Active Trackpad Margin (%)", 10, 45, 32, 1)
-        st.caption("Higher margin = smaller bottom-center trackpad = less hand travel.")
+        st.caption("Higher margin = smaller box that follows your hand.")
         min_cutoff = st.slider("1€ Min Cutoff (Jitter Suppression)", 0.1, 3.0, 0.8, 0.05)
         beta = st.slider("1€ Beta (High-Speed Responsiveness)", 0.0, 0.10, 0.020, 0.001, format="%.3f")
         pinch_thr = st.slider("Normalized Pinch Threshold", 0.15, 0.45, 0.26, 0.01)
@@ -1257,7 +1258,8 @@ def main() -> None:
     gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="bottom",
+        roi_placement="hand",
+        hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
         pinch_threshold=float(pinch_thr),
@@ -1265,7 +1267,8 @@ def main() -> None:
     )
     gesture_engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="bottom",
+        roi_placement="hand",
+        hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
         pinch_threshold=float(pinch_thr),
