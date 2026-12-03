@@ -1,0 +1,128 @@
+{
+  "app.py": {
+    "mtime": 1796012725.7749035,
+    "seen": 1796012745.9579651,
+    "ast_hash": "4b667195f204ab3deaa5027f22d5aedd",
+    "semantic_hash": ""
+  },
+  "filters.py": {
+    "mtime": 1795773935.0,
+    "seen": 1795962016.7292092,
+    "ast_hash": "598febef607fd551ed16898ba3933266",
+    "semantic_hash": ""
+  },
+  "gestures.py": {
+    "mtime": 1796009610.7311177,
+    "seen": 1796009616.0447752,
+    "ast_hash": "cdc450f19b39cf91a0859c9e36a09a0b",
+    "semantic_hash": ""
+  },
+  "hud_window.py": {
+    "mtime": 1795777399.0,
+    "seen": 1795962016.729214,
+    "ast_hash": "88d62e369b94f168ed4f23cd4dd3369c",
+    "semantic_hash": ""
+  },
+  "multi_hand.py": {
+    "mtime": 1795964833.6948738,
+    "seen": 1795964851.9703367,
+    "ast_hash": "cd0180b37a499c34f2a1f8bbd7cd9197",
+    "semantic_hash": ""
+  },
+  "tests/test_core.py": {
+    "mtime": 1796009006.0095708,
+    "seen": 1796009012.986883,
+    "ast_hash": "10356c609959b102e0ae7949ced74a54",
+    "semantic_hash": ""
+  },
+  "tests/test_multi_hand.py": {
+    "mtime": 1795964843.953448,
+    "seen": 1795964851.9703429,
+    "ast_hash": "69d2f1a0ea6b99b2d9b2cdf2865ac9de",
+    "semantic_hash": ""
+  },
+  "tools_camera_check.py": {
+    "mtime": 1795774681.0,
+    "seen": 1795962016.729219,
+    "ast_hash": "dc1dd98b938f201df5dff2a82321cccd",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1796012726.0226002,
+    "seen": 1796012745.9580014,
+    "ast_hash": "a6bff1cf2c7569b9d65ee3e5a88c93b1",
+    "semantic_hash": ""
+  },
+  "requirements.txt": {
+    "mtime": 1795971503.863982,
+    "seen": 1795971588.9970658,
+    "ast_hash": "39c4e7000c9206060c3515e793f94012",
+    "semantic_hash": ""
+  },
+  "tests/test_two_hand_gestures.py": {
+    "mtime": 1796012740.4868553,
+    "seen": 1796012745.957993,
+    "ast_hash": "dd99a6fbdde705199df56428f339b2e1",
+    "semantic_hash": ""
+  },
+  "two_hand_gestures.py": {
+    "mtime": 1796012721.3035183,
+    "seen": 1796012745.9579973,
+    "ast_hash": "6eb61e5d0fecf5bed69f276a68a64ddb",
+    "semantic_hash": ""
+  },
+  "control_gate.py": {
+    "mtime": 1795970423.077191,
+    "seen": 1795970474.73552,
+    "ast_hash": "11678f46a6b628b250b2a2539b84b02c",
+    "semantic_hash": ""
+  },
+  "tests/test_control_gate.py": {
+    "mtime": 1795970449.6619802,
+    "seen": 1795970474.7355402,
+    "ast_hash": "4085b2ff83ea637a24e448daf5e6a042",
+    "semantic_hash": ""
+  },
+  "linux_system_router.py": {
+    "mtime": 1796012722.244663,
+    "seen": 1796012745.957984,
+    "ast_hash": "152667b9df9953b4e0ee6aee99a828f2",
+    "semantic_hash": ""
+  },
+  "tests/test_linux_system_router.py": {
+    "mtime": 1796012401.429072,
+    "seen": 1796012407.5582232,
+    "ast_hash": "089944e795e789081e1e89523ec22e39",
+    "semantic_hash": ""
+  },
+  "tests/test_voice_commands.py": {
+    "mtime": 1795972158.6417096,
+    "seen": 1795973273.7083697,
+    "ast_hash": "4c40168054009153770256b9acf83229",
+    "semantic_hash": ""
+  },
+  "voice_commands.py": {
+    "mtime": 1795972157.9285152,
+    "seen": 1795973273.7083738,
+    "ast_hash": "ba46f8d166043716b8b25c9f67ae8c01",
+    "semantic_hash": ""
+  },
+  "headless_session.py": {
+    "mtime": 1796010605.3411372,
+    "seen": 1796010637.5274165,
+    "ast_hash": "191ed30e147ee3adf38f4da40c5a6f58",
+    "semantic_hash": ""
+  },
+  "install_voice_daemon.sh": {
+    "mtime": 1796008298.9363117,
+    "seen": 1796009012.986855,
+    "ast_hash": "4adc258e76d646e5d64c1136d44a3a54",
+    "semantic_hash": ""
+  },
+  "voice_daemon.py": {
+    "mtime": 1795973209.1867573,
+    "seen": 1795973273.708375,
+    "ast_hash": "600c3de209a18100822c5c8eedca191e",
+    "semantic_hash": ""
+  }
+}
