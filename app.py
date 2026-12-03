@@ -2,9 +2,10 @@
 Air Mouse · Gesture HCI — Streamlit front-end and live CV pipeline.
 
 Pipeline per frame:
-    webcam -> horizontal flip -> MediaPipe Hands (21 landmarks)
-           -> gestures.GestureEngine (palm-normalised features + FSM + 1€ filter)
-           -> OSController (pyautogui) -> HUD overlay -> Streamlit
+    webcam -> horizontal flip -> MediaPipe Hands (up to 2 hands)
+           -> RoleAssigner -> TwoHandGestureEngine (palm-normalised poses + ROI map)
+           -> ControlGate -> OSController / LinuxSystemRouter
+           -> HUD overlay follows the same two-hand action stream
 
 Run:  streamlit run app.py
 """
@@ -14,6 +15,9 @@ from __future__ import annotations
 import os
 import platform
 import queue
+import shutil
+from collections import deque
+from datetime import datetime
 import ssl
 import struct
 import subprocess
@@ -34,6 +38,7 @@ import cv2  # noqa: E402
 import numpy as np
 import streamlit as st
 
+from control_gate import ControlGate, VoiceCommand
 from gestures import (
     FINGER_NAMES,
     HAND_CONNECTIONS,
@@ -45,8 +50,12 @@ from gestures import (
     GestureEngine,
     GestureEvent,
     GestureOutput,
-    to_pixel_landmarks,
 )
+from linux_system_router import LinuxSystemRouter
+from multi_hand import HandObservation, RoleAssigner, selfie_hand_label
+from two_hand_gestures import TwoHandGestureEngine
+from voice_commands import VoiceCommandListener
+
 APP_DIR = Path(__file__).resolve().parent
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -57,6 +66,75 @@ CAPTURE_SIZE = (1280, 720)
 DISPLAY_WIDTH = 960
 TELEMETRY_EVERY_N_FRAMES = 3
 FALLBACK_SCREEN = (1920, 1080)
+OS_CONTROL_LOG = APP_DIR / "os-control.log"
+
+
+def os_log(message: str) -> None:
+    """Append one line to os-control.log (never raises into the camera loop)."""
+    try:
+        with OS_CONTROL_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now().isoformat(timespec='seconds')} {message}\n")
+    except Exception:
+        pass
+
+
+def _xauth_mit_cookie(source: Path) -> str | None:
+    try:
+        listing = subprocess.check_output(["xauth", "-f", str(source), "list"], text=True, timeout=2)
+    except Exception:
+        return None
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "MIT-MAGIC-COOKIE" in parts[-2]:
+            return parts[-1]
+    return None
+
+
+def prepare_linux_display() -> None:
+    """Make DISPLAY/:0 usable for python-xlib (pyautogui) on GNOME XWayland.
+
+    Mutter's ``.mutter-Xwaylandauth.*`` cookies are keyed without a display
+    number, so python-xlib reports "Authorization required, but no
+    authorization protocol specified". Rewrite them onto ``:0``/``:1``.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    if not os.environ.get("DISPLAY"):
+        os.environ["DISPLAY"] = ":0"
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    sources: list[Path] = []
+    env_auth = os.environ.get("XAUTHORITY")
+    if env_auth:
+        sources.append(Path(env_auth))
+    sources.extend(sorted(runtime.glob(".mutter-Xwaylandauth.*")))
+    home_auth = Path.home() / ".Xauthority"
+    if home_auth.is_file():
+        sources.append(home_auth)
+    cookie = None
+    for src in sources:
+        if src.is_file():
+            cookie = _xauth_mit_cookie(src)
+            if cookie:
+                break
+    if not cookie:
+        return
+    dest = runtime / "air-mouse.xauth"
+    try:
+        dest.unlink(missing_ok=True)
+        dest.touch()
+        dest.chmod(0o600)
+        display = os.environ.get("DISPLAY") or ":0"
+        for name in dict.fromkeys((display, ":0", ":1")):
+            subprocess.run(
+                ["xauth", "-f", str(dest), "add", name, ".", cookie],
+                check=False,
+                timeout=2,
+                capture_output=True,
+            )
+        os.environ["XAUTHORITY"] = str(dest)
+    except Exception:
+        return
+
 
 # BGR colours for the OpenCV HUD
 MAGENTA = (255, 0, 255)
@@ -117,7 +195,16 @@ class OSController:
         self._scroll_accum = 0.0
         self._quartz = None
         self.scroll_backend = "none"
+        self._ydotool = False
+        self._ydotool_pos: Optional[Tuple[int, int]] = None
+        self._ydotoold_proc = None
+        self._uinput = None
+        self._e = None
+        self._move_count = 0
+        self._last_skip_log = 0.0
+        self.recent_actions: deque[str] = deque(maxlen=8)
         try:
+            prepare_linux_display()
             import pyautogui
 
             pyautogui.FAILSAFE = False
@@ -127,8 +214,16 @@ class OSController:
             self._pg = pyautogui
             self.available = True
             self.scroll_backend = "pyautogui"
+            if sys.platform.startswith("linux"):
+                if self._ensure_uinput():
+                    self.scroll_backend = "uinput-abs"
+                    os_log(f"pointer backend=uinput-abs screen={self.screen_size}")
+                elif self._ensure_ydotool():
+                    self.scroll_backend = "ydotool"
+                    os_log("pointer backend=ydotool relative (no origin home)")
         except Exception as exc:  # no display, missing permissions, missing package...
             self.import_error = f"{type(exc).__name__}: {exc}"
+            os_log(f"OSController init failed: {self.import_error}")
         if self.available and sys.platform == "darwin":
             try:  # pixel-precise, smooth scrolling (pyobjc Quartz ships with pyautogui on macOS)
                 import Quartz
@@ -145,6 +240,136 @@ class OSController:
     def _record(self, exc: Exception) -> None:
         self.error_count += 1
         self.last_error = f"{type(exc).__name__}: {exc}"
+        os_log(f"error #{self.error_count} {self.last_error}")
+
+    def _ensure_uinput(self) -> bool:
+        try:
+            from evdev import AbsInfo, UInput, ecodes as e
+        except Exception as exc:
+            os_log(f"evdev import failed: {exc}")
+            return False
+        w, h = self.screen_size
+        try:
+            self._uinput = UInput(
+                events={
+                    e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                    e.EV_ABS: [
+                        (e.ABS_X, AbsInfo(value=0, min=0, max=max(1, w - 1), fuzz=0, flat=0, resolution=100)),
+                        (e.ABS_Y, AbsInfo(value=0, min=0, max=max(1, h - 1), fuzz=0, flat=0, resolution=100)),
+                    ],
+                    e.EV_REL: [code for code in (e.REL_WHEEL, getattr(e, "REL_WHEEL_HI_RES", None)) if code is not None],
+                },
+                name="Air Mouse",
+                vendor=0x0001,
+                product=0x0001,
+                input_props=[e.INPUT_PROP_POINTER],
+            )
+            self._e = e
+            return True
+        except Exception as exc:
+            os_log(f"uinput open failed: {type(exc).__name__}: {exc}")
+            self._uinput = None
+            return False
+
+    def _ensure_ydotool(self) -> bool:
+        if self._ydotool:
+            return True
+        ydotool = shutil.which("ydotool")
+        if not ydotool:
+            return False
+        os.environ.setdefault("YDOTOOL_SOCKET", "/tmp/.ydotool_socket")
+        if self._ydotool_ping(ydotool):
+            self._ydotool = True
+            return True
+        daemon = shutil.which("ydotoold") or str(Path.home() / ".local/bin/ydotoold")
+        if not Path(daemon).is_file():
+            return False
+        try:
+            self._ydotoold_proc = subprocess.Popen(
+                [daemon],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            time.sleep(0.35)
+        except Exception:
+            return False
+        if self._ydotool_ping(ydotool):
+            self._ydotool = True
+            return True
+        return False
+
+    @staticmethod
+    def _ydotool_ping(binary: str) -> bool:
+        try:
+            r = subprocess.run(
+                [binary, "mousemove", "--delay", "0", "--", "0", "0"],
+                capture_output=True,
+                timeout=1.5,
+                check=False,
+            )
+            return r.returncode == 0 and b"backend unavailable" not in (r.stderr or b"")
+        except Exception:
+            return False
+
+    def _ydotool_run(self, args: List[str]) -> None:
+        subprocess.run(["ydotool", *args], check=True, timeout=1.5, capture_output=True)
+
+    def _note(self, message: str) -> None:
+        self.recent_actions.appendleft(message)
+        os_log(message)
+
+    def _uinput_button(self, code: int, down: bool) -> None:
+        self._uinput.write(self._e.EV_KEY, code, 1 if down else 0)
+        self._uinput.syn()
+
+    def _uinput_click(self, code: int) -> None:
+        self._uinput_button(code, True)
+        time.sleep(0.02)
+        self._uinput_button(code, False)
+
+    def _move_pointer(self, x: int, y: int) -> None:
+        x, y = int(x), int(y)
+        w, h = self.screen_size
+        x = max(0, min(w - 1, x))
+        y = max(0, min(h - 1, y))
+        self._move_count += 1
+        if self._uinput is not None:
+            try:
+                e = self._e
+                self._uinput.write(e.EV_ABS, e.ABS_X, x)
+                self._uinput.write(e.EV_ABS, e.ABS_Y, y)
+                self._uinput.syn()
+            except Exception as exc:
+                os_log(f"uinput write failed: {exc}; reopening")
+                try:
+                    self._uinput.close()
+                except Exception:
+                    pass
+                self._uinput = None
+                if self._ensure_uinput():
+                    e = self._e
+                    self._uinput.write(e.EV_ABS, e.ABS_X, x)
+                    self._uinput.write(e.EV_ABS, e.ABS_Y, y)
+                    self._uinput.syn()
+                else:
+                    raise
+            if self._move_count <= 5 or self._move_count % 30 == 0:
+                os_log(f"uinput abs move #{self._move_count} -> ({x},{y})")
+            return
+        if self._ydotool:
+            if self._ydotool_pos is None:
+                self._ydotool_pos = (x, y)
+                os_log(f"ydotool adopt pos ({x},{y}) without homing")
+                return
+            dx = x - self._ydotool_pos[0]
+            dy = y - self._ydotool_pos[1]
+            if dx or dy:
+                self._ydotool_run(["mousemove", "--delay", "0", "--", str(dx), str(dy)])
+                self._ydotool_pos = (x, y)
+                if self._move_count <= 5 or self._move_count % 30 == 0:
+                    os_log(f"ydotool rel #{self._move_count} d=({dx},{dy}) -> ({x},{y})")
+            return
+        self._pg.moveTo(x, y)
 
     def execute(self, actions: List[Action]) -> None:
         if not self.available:
@@ -159,27 +384,61 @@ class OSController:
                     pos = (a.x, a.y)
                     if pos == self._last_pos:
                         continue
-                    if self.mouse_held:
-                        # posts real drag events (needed on macOS)
+                    if self.mouse_held and self._uinput is None and not self._ydotool:
                         try:
                             pg.dragTo(a.x, a.y, duration=0, button="left", mouseDownUp=False)
-                        except TypeError:  # very old pyautogui without mouseDownUp
+                        except TypeError:
                             pg.moveTo(a.x, a.y)
                     else:
-                        pg.moveTo(a.x, a.y)
+                        self._move_pointer(int(a.x or 0), int(a.y or 0))
                     self._last_pos = pos
                 elif a.type == ActionType.CLICK:
-                    pg.click(a.x, a.y)
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_LEFT)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.click(a.x, a.y)
+                    self._note(f"LEFT_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_DOWN:
-                    pg.mouseDown(a.x, a.y, button="left")
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_button(self._e.BTN_LEFT, True)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.mouseDown(a.x, a.y, button="left")
                     self.mouse_held = True
+                    self._note(f"MOUSE_DOWN @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_UP:
-                    pg.mouseUp(a.x, a.y, button="left")
+                    if self._uinput is not None:
+                        self._uinput_button(self._e.BTN_LEFT, False)
+                    elif not self._ydotool:
+                        pg.mouseUp(a.x, a.y, button="left")
                     self.mouse_held = False
+                    self._note("MOUSE_UP")
                 elif a.type == ActionType.RIGHT_CLICK:
-                    pg.rightClick(a.x, a.y)
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_RIGHT)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "0", "2"])
+                    else:
+                        pg.rightClick(a.x, a.y)
+                    self._note(f"RIGHT_CLICK @ ({a.x},{a.y})")
+                elif a.type == ActionType.MIDDLE_CLICK:
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_MIDDLE)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "0", "3"])
+                    else:
+                        pg.middleClick(a.x, a.y)
+                    self._note(f"MIDDLE_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.SCROLL:
                     self._scroll(float(a.amount))
+                    self._note(f"SCROLL {a.amount:.3f}")
             except Exception as exc:
                 if a.type == ActionType.MOUSE_UP:
                     self.mouse_held = False
@@ -199,11 +458,19 @@ class OSController:
                 q.CGEventPost(q.kCGHIDEventTap, ev)
                 self._scroll_accum -= px
             return
-        per_line = self._UNITS_PER_LINE.get(sys.platform, 1.0 / 3.0)  # X11: one click ~ 3 lines
+        per_line = 1.0 if self._uinput is not None else self._UNITS_PER_LINE.get(sys.platform, 1.0)
         self._scroll_accum += lines * per_line
         n = int(self._scroll_accum)
         if n:
-            self._pg.scroll(n)
+            if self._uinput is not None:
+                e = self._e
+                self._uinput.write(e.EV_REL, e.REL_WHEEL, n)
+                hi = getattr(e, "REL_WHEEL_HI_RES", None)
+                if hi is not None:
+                    self._uinput.write(e.EV_REL, hi, n * 120)
+                self._uinput.syn()
+            else:
+                self._pg.scroll(n)
             self._scroll_accum -= n
 
     def release_all(self) -> None:
@@ -290,12 +557,17 @@ class FloatingHUD:
         right = int(self.screen_size[0]) - 16
         top = 48
         try:
+            if self.proc is not None:
+                try:
+                    self.stop()
+                except Exception:
+                    pass
             log = open(APP_DIR / "hud.log", "ab")
             self.proc = subprocess.Popen(
                 [sys.executable, str(script), str(right), str(top)],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
             )
-        except Exception as exc:
+        except (BrokenPipeError, OSError, Exception) as exc:
             self.proc = None
             self.error = f"{type(exc).__name__}: {exc}"
             return
@@ -401,11 +673,11 @@ def ensure_hand_model(path: Path = MODEL_PATH) -> Path:
 
 
 class HandTracker:
-    """Single-hand landmark tracker returning (21, 3) normalised landmarks or None."""
+    """Multi-hand landmark tracker returning up to two HandObservation results."""
 
     def __init__(
         self,
-        max_num_hands: int = 1,
+        max_num_hands: int = 2,
         model_complexity: int = 1,
         min_detection_confidence: float = 0.7,
         min_tracking_confidence: float = 0.6,
@@ -443,22 +715,50 @@ class HandTracker:
             self._landmarker = vision.HandLandmarker.create_from_options(options)
             self.backend = "MediaPipe Hand Landmarker (Tasks, full model)"
 
-    def process(self, rgb: np.ndarray) -> Optional[np.ndarray]:
+    def process(self, rgb: np.ndarray, frame_size: tuple[int, int]) -> list[HandObservation]:
+        width, height = frame_size
         if self._hands is not None:
             rgb.flags.writeable = False
             res = self._hands.process(rgb)
             rgb.flags.writeable = True
-            if not res.multi_hand_landmarks:
-                return None
-            return np.array([[p.x, p.y, p.z] for p in res.multi_hand_landmarks[0].landmark])
+            handedness_items = res.multi_handedness or []
+            landmarks_items = res.multi_hand_landmarks or []
+            return self._observations_from_pairs(
+                [
+                    (handedness.classification, hand_landmarks.landmark)
+                    for handedness, hand_landmarks in zip(handedness_items, landmarks_items)
+                ],
+                width,
+                height,
+            )
 
         ts = max(int(time.monotonic() * 1000), self._last_ts_ms + 1)  # strictly increasing
         self._last_ts_ms = ts
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
         res = self._landmarker.detect_for_video(image, ts)
-        if not res.hand_landmarks:
-            return None
-        return np.array([[p.x, p.y, p.z] for p in res.hand_landmarks[0]])
+        handedness_items = res.handedness or []
+        landmarks_items = res.hand_landmarks or []
+        return self._observations_from_pairs(
+            list(zip(handedness_items, landmarks_items)),
+            width,
+            height,
+        )
+
+    @staticmethod
+    def _observations_from_pairs(pairs, width: int, height: int) -> list[HandObservation]:
+        observations: list[HandObservation] = []
+        for handedness, hand_landmarks in pairs:
+            norm = np.array([[p.x, p.y, p.z] for p in hand_landmarks], dtype=np.float64)
+            px = norm[:, :2] * np.array([width, height], dtype=np.float64)
+            raw = handedness[0].category_name.lower()
+            if raw not in ("left", "right"):
+                continue
+            label = selfie_hand_label(raw)
+            score = float(handedness[0].score)
+            observations.append(
+                HandObservation(label=label, score=score, landmarks_norm=norm, landmarks_px=px)
+            )
+        return observations
 
     def close(self) -> None:
         try:
@@ -483,29 +783,46 @@ def open_camera_checked(index: int, timeout: float = CAMERA_OPEN_TIMEOUT_S) -> T
     that is blocked by permissions can never freeze the UI.
     """
     result: dict = {}
+    abandoned = threading.Event()
 
     def worker() -> None:
+        cap = None
         try:
             cap = open_camera(index)
+            if abandoned.is_set():
+                cap.release()
+                return
             if not cap.isOpened():
                 cap.release()
                 result["error"] = "not_opened"
                 return
             for _ in range(25):
+                if abandoned.is_set():
+                    cap.release()
+                    return
                 ok, frame = cap.read()
                 if ok and frame is not None:
+                    if abandoned.is_set():
+                        cap.release()
+                        return
                     result["cap"] = cap
                     return
                 time.sleep(0.08)
             cap.release()
             result["error"] = "no_frames"
         except Exception as exc:  # pragma: no cover - hardware specific
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
             result["error"] = f"{type(exc).__name__}: {exc}"
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
     t.join(timeout)
     if t.is_alive():
+        abandoned.set()
         return None, "timeout"
     if "cap" in result:
         return result["cap"], ""
@@ -596,7 +913,7 @@ def draw_cursor_indicator(frame: np.ndarray, out: GestureOutput) -> None:
         cv2.ellipse(frame, out.tip_px, (24, 24), -90, 0, 360 * out.hold_progress, RED, 3, cv2.LINE_AA)
 
 
-def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool) -> None:
+def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool, armed: bool = False) -> None:
     h, w = frame.shape[:2]
     bar_h = 42
     region = frame[0:bar_h, :]
@@ -607,16 +924,43 @@ def draw_top_bar(frame: np.ndarray, state: FSMState, fps: float, os_live: bool) 
     _text(frame, state.value, (128, 28), 0.66, (b, g, r), 2)
     os_txt, os_col = ("OS: LIVE", (90, 230, 90)) if os_live else ("OS: PAUSED", AMBER)
     _text(frame, os_txt, (w - 300, 28), 0.58, os_col, 1)
+    arm_txt, arm_col = ("ARMED", (90, 230, 90)) if armed else ("DISARMED", AMBER)
+    _text(frame, arm_txt, (w - 430, 28), 0.58, arm_col, 1)
     _text(frame, f"FPS: {fps:5.1f}", (w - 140, 28), 0.62, (255, 255, 255), 2)
 
 
-def render_frame(frame: np.ndarray, out: GestureOutput, lm_px: Optional[np.ndarray], fps: float, os_live: bool) -> np.ndarray:
+def render_frame(
+    frame: np.ndarray,
+    out: GestureOutput,
+    lm_px: Optional[np.ndarray],
+    fps: float,
+    os_live: bool,
+    assigned=None,
+    armed: bool = False,
+    action_log: Optional[List[str]] = None,
+) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
     draw_roi(frame, out.roi_px, out_of_box)
-    if lm_px is not None:
+    drawn = False
+    if assigned is not None:
+        for tag, hand in (("L", assigned.left), ("R", assigned.right)):
+            if hand is None:
+                continue
+            fingers = out.features.fingers if (out.features is not None and tag == "R") else None
+            draw_skeleton(frame, hand.landmarks_px, fingers)
+            wx, wy = int(hand.landmarks_px[0, 0]), int(hand.landmarks_px[0, 1])
+            _text(frame, tag, (wx + 8, wy - 8), 0.7, MAGENTA, 2)
+            drawn = True
+    if not drawn and lm_px is not None:
         draw_skeleton(frame, lm_px, out.features.fingers if out.features else None)
+    if lm_px is not None:
         draw_cursor_indicator(frame, out)
-    draw_top_bar(frame, out.state, fps, os_live)
+    draw_top_bar(frame, out.state, fps, os_live, armed=armed)
+    if action_log:
+        y = 58
+        for line in list(action_log)[:6]:
+            _text(frame, line[:72], (14, y), 0.48, (180, 255, 180), 1)
+            y += 18
     if out_of_box:
         h, w = frame.shape[:2]
         msg = "OUT OF BOX - cursor frozen, move your hand back inside"
@@ -661,17 +1005,23 @@ CSS = """
 
 GESTURE_GUIDE = """
 <div class="am-g">
-  <div class="n">1</div><div class="a"><b>☝️ Index up</b> (others curled)<br>Move the cursor</div>
-  <div class="n">2</div><div class="a"><b>👌 Quick index + thumb pinch</b><br>Left click (fires on release)</div>
-  <div class="n">3</div><div class="a"><b>🤏 Hold index + thumb pinch &gt; 0.4 s</b><br>Click &amp; drag; release the pinch to drop</div>
-  <div class="n">4</div><div class="a"><b>🤞 Middle + thumb pinch, index up</b><br>Right click (0.6 s cooldown)</div>
-  <div class="n">5</div><div class="a"><b>✌️ Peace sign</b><br>Make the sign, then raise / lower your whole hand from that spot to scroll up / down; the further, the faster. Back to the start = stop</div>
-  <div class="n">6</div><div class="a"><b>🖐️ Open palm (all five)</b><br>Pause: freeze the cursor and drop any drag. When you point again the cursor glides to your hand</div>
+  <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Left click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index pinch held ~2.5 s</b><br>Then move to select text or drag; open the hand to drop</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
+  <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
+  <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
+  <div class="n">L</div><div class="a"><b>Left · OK / circle then move left/right</b><br>Super opens Overview; swipe to change GNOME workspaces</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, flick index</b><br>Switch tabs in the focused app (Ctrl+Tab)</div>
+  <div class="n">L</div><div class="a"><b>Left · open hand, move left/right</b><br>Switch applications (Cursor, browser, …)</div>
+  <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
+  <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
+  <div class="n">L</div><div class="a"><b>Both · index fingers crossed as an X</b><br>Close the current tab or window (Ctrl+W)</div>
+  <div class="n">L</div><div class="a"><b>Left · open hand after volume unlock</b><br>Adjust volume by thumb–index distance</div>
 </div>
-<div class="am-foot">The box maps 1:1 onto your screen. Leaving it (orange) freezes the cursor and plays a
-“tink”; the mini HUD window shows this while you work in other apps.<br>
-Amber ring = pre-click stabilisation (cursor frozen). Red = pinch / drag active.
-Keep the thumb out to the side while pointing so a pinch is armed.</div>
+<div class="am-foot">Starts <b>DISARMED</b> until you say <b>wake</b> or press Arm.
+The mic only transcribes while you are speaking. HUD follows the two-hand action stream.</div>
 """
 
 _IMAGE_MODE: dict = {}
@@ -752,6 +1102,41 @@ def telemetry_card(out: GestureOutput, cfg: GestureConfig, screen: Tuple[int, in
 </div>"""
 
 
+def mic_banner(voice: VoiceCommandListener) -> str:
+    extra = f" · last “{voice.last_heard}”" if voice.last_heard else ""
+    err = f" · {voice.last_error}" if voice.last_error else ""
+    return f"Mic: {voice.status}{extra}{err}"
+
+
+def apply_voice_commands(
+    voice,
+    gate,
+    os_ctl,
+    system_router,
+    gesture_engine,
+    *,
+    bind_toggle: bool = False,
+) -> None:
+    """Arm/disarm from the mic queue. Only write the Live OS toggle before it exists."""
+    for command in voice.poll():
+        live = command == VoiceCommand.VOICE_ACTIVATE
+        st.session_state["voice_live"] = live
+        if bind_toggle:
+            st.session_state["os_enabled"] = live
+        os_ctl.enabled = live or bool(st.session_state.get("os_enabled"))
+        if not live:
+            os_ctl.execute(gesture_engine.release())
+            os_ctl.release_all()
+            system_router.release_held()
+            system_router.adopt_volume_baseline(gate.state.volume_baseline)
+            try:
+                system_router.rollback_volume()
+            except Exception as exc:
+                os_ctl._record(exc)
+        gate.handle_voice(command)
+        os_ctl._note(f"VOICE {command.value}")
+
+
 def get_state(key, factory):
     if key not in st.session_state:
         st.session_state[key] = factory()
@@ -766,40 +1151,85 @@ def main() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
     os_ctl: OSController = get_state("os_ctl", OSController)
+    if not os_ctl.available:
+        os_ctl = OSController()
+        st.session_state["os_ctl"] = os_ctl
     engine: GestureEngine = get_state("engine", lambda: GestureEngine(os_ctl.screen_size))
     sounds: SoundCues = get_state("sounds", SoundCues)
     hud: FloatingHUD = get_state("hud", lambda: FloatingHUD(os_ctl.screen_size))
+    role_assigner: RoleAssigner = get_state("role_assigner", RoleAssigner)
+    gesture_engine: TwoHandGestureEngine = get_state(
+        "two_hand_engine",
+        lambda: TwoHandGestureEngine(os_ctl.screen_size),
+    )
+    gate: ControlGate = get_state("control_gate", ControlGate)
+    system_router: LinuxSystemRouter = get_state("system_router", LinuxSystemRouter)
+    voice: VoiceCommandListener = get_state("voice_listener", VoiceCommandListener)
+    voice.start()
+    for _ in range(30):
+        if voice.status not in {"idle", "starting mic"} or voice.last_error:
+            break
+        time.sleep(0.05)
+    if "os_enabled" not in st.session_state:
+        st.session_state["os_enabled"] = False
+    if "voice_live" not in st.session_state:
+        st.session_state["voice_live"] = False
+    apply_voice_commands(
+        voice, gate, os_ctl, system_router, gesture_engine, bind_toggle=True
+    )
 
     # Any rerun interrupts the loop: never leave the OS mouse button held down.
     os_ctl.release_all()
+    os_ctl.execute(gesture_engine.release())
     engine.release()
 
     # ------------------------------------------------------------- sidebar
     with st.sidebar:
         st.markdown("## 🖐️ Controls")
         run_camera = st.toggle("Start / Stop Camera", value=True)
-        os_enabled = st.toggle("Enable Live OS Cursor Control", value=True)
+        os_enabled = st.toggle("Enable Live OS Cursor Control", key="os_enabled")
+        mic_ph = st.empty()
+        live_ph = st.empty()
+        mic_ph.info(mic_banner(voice))
+        live_ph.warning("⏸️ OS control paused until you say wake or turn the switch on.")
 
         if not os_ctl.available:
             st.error(
                 "OS cursor control is unavailable — gestures are shown but not sent.\n\n"
                 f"`{os_ctl.import_error}`"
             )
-        elif not os_enabled:
-            st.warning("⏸️ OS control paused — gestures are recognised but the real cursor is untouched.")
-        else:
-            trusted = macos_accessibility_trusted()
-            if trusted is False:
-                st.warning(
-                    "macOS has not granted **Accessibility** to the app running this server "
-                    "(Terminal / iTerm / VS Code). Clicks and moves will be ignored until you enable it in "
-                    "System Settings → Privacy & Security → Accessibility, then restart the server."
-                )
-            else:
-                st.success("🟢 OS cursor control is LIVE")
+
+        st.markdown("### Arming")
+        if not gate.state.armed:
+            st.warning("DISARMED — turn on **Enable Live OS Cursor Control** (or Arm) or nothing is sent to the mouse.")
+        st.caption(
+            "Say **wake** / **wake up buddy** to arm, **sleep** / **sleep time buddy** to disarm. "
+            "The mic stays quiet until you speak. Right hand = mouse; left hand = system."
+        )
+        arm_col, disarm_col = st.columns(2)
+
+        def _on_arm() -> None:
+            st.session_state["os_enabled"] = True
+
+        def _on_disarm() -> None:
+            st.session_state["os_enabled"] = False
+
+        arm_col.button("Arm controls", on_click=_on_arm)
+        disarm_col.button("Disarm controls", on_click=_on_disarm)
+        st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
+        if voice.last_error:
+            st.warning(voice.last_error)
+        st.caption(f"Pointer backend: **{os_ctl.scroll_backend}**")
+        with st.expander("OS input log"):
+            st.caption(str(OS_CONTROL_LOG))
+            try:
+                st.code(OS_CONTROL_LOG.read_text(encoding="utf-8")[-4000:] or "(empty)")
+            except FileNotFoundError:
+                st.write("No log yet — restart the app after this update.")
 
         st.markdown("### Tuning")
-        margin = st.slider("Active Trackpad Margin (%)", 10, 35, 22, 1)
+        margin = st.slider("Active Trackpad Margin (%)", 10, 45, 32, 1)
+        st.caption("Higher margin = smaller box that follows your hand.")
         min_cutoff = st.slider("1€ Min Cutoff (Jitter Suppression)", 0.1, 3.0, 0.8, 0.05)
         beta = st.slider("1€ Beta (High-Speed Responsiveness)", 0.0, 0.10, 0.020, 0.001, format="%.3f")
         pinch_thr = st.slider("Normalized Pinch Threshold", 0.15, 0.45, 0.26, 0.01)
@@ -817,11 +1247,31 @@ def main() -> None:
             cam_index = int(st.number_input("Camera index", min_value=0, max_value=8, value=0, step=1))
             st.caption(f"Python {platform.python_version()} · {platform.system()} {platform.machine()}")
 
-    os_ctl.enabled = os_enabled
+    want_live = bool(os_enabled or st.session_state.get("voice_live"))
+    os_ctl.enabled = want_live
+    if want_live and os_ctl.available:
+        if not gate.state.armed:
+            gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
+    elif gate.state.armed:
+        os_ctl.execute(gesture_engine.release())
+        os_ctl.release_all()
+        gate.handle_voice(VoiceCommand.VOICE_DEACTIVATE)
     sounds.enabled = sound_on
     engine.set_screen_size(os_ctl.screen_size)
+    gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
+        roi_placement="hand",
+        hold_time=2.5,
+        min_cutoff=float(min_cutoff),
+        beta=float(beta),
+        pinch_threshold=float(pinch_thr),
+        scroll_sensitivity=float(scroll_sens),
+    )
+    gesture_engine.update_config(
+        roi_margin=margin / 100.0,
+        roi_placement="hand",
+        hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
         pinch_threshold=float(pinch_thr),
@@ -836,13 +1286,24 @@ def main() -> None:
     # ---------------------------------------------------------- main stage
     st.markdown('<div class="am-title">Air Mouse · Gesture HCI</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="am-sub">MediaPipe Hands → palm-normalised geometry → gesture FSM → 1€ filter → OS cursor</div>',
+        '<div class="am-sub">MediaPipe Hands (2) → role assigner → two-hand poses + ROI map → control gate → OS</div>',
         unsafe_allow_html=True,
     )
     col_feed, col_side = st.columns([2.3, 1], gap="medium")
     with col_feed:
         frame_ph = st.empty()
         status_ph = st.empty()
+        gate_ph = st.empty()
+    gate_state = gate.state
+    gate_ph.caption(
+        "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
+            voice="ARMED" if gate_state.armed else "DISARMED",
+            launcher="ON" if gate_state.launcher_mode else "OFF",
+            lock="ON" if gate_state.controls_locked else "OFF",
+            volume="ON" if gate_state.volume_unlocked else "OFF",
+            pointer=gate_state.pointer_owner,
+        )
+    )
     with col_side:
         metric_ph = st.empty()
         tele_ph = st.empty()
@@ -853,6 +1314,7 @@ def main() -> None:
     metric_ph.markdown(metric_card(FSMState.NO_HAND, 0.0), unsafe_allow_html=True)
 
     if not run_camera:
+        voice.stop()
         release_camera()
         hud.stop()
         frame_ph.info("📷 Camera is stopped. Toggle **Start / Stop Camera** in the sidebar to begin.")
@@ -879,8 +1341,10 @@ def main() -> None:
                 frame_ph.error(f"Could not read from camera #{cam_index} ({reason}).\n\n{CAMERA_HELP_MAC}")
             else:
                 frame_ph.error(
-                    f"Could not read from camera #{cam_index} ({reason}). Check that no other app is using it, "
-                    "that camera access is allowed for desktop apps, or try another index under *Advanced*."
+                    f"Could not read from camera #{cam_index} ({reason}). "
+                    "Stop every other `streamlit run app.py` (Ctrl+C in that terminal) — "
+                    "a leftover process often still holds `/dev/video0`. "
+                    "Then retry, or pick another index under *Advanced*."
                 )
             return
         st.session_state["cap"] = cap
@@ -915,12 +1379,49 @@ def main() -> None:
             frame = cv2.flip(frame, 1)
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            lm_norm = tracker.process(rgb)
-            lm_px = to_pixel_landmarks(lm_norm, w, h) if lm_norm is not None else None
 
             now = time.perf_counter()
-            out = engine.process(lm_px, (w, h), now)
-            os_ctl.execute(out.actions)
+            apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
+
+            observations = tracker.process(rgb, (w, h))
+            assigned = role_assigner.assign(observations, (w, h))
+            frame_out = gesture_engine.process(
+                assigned,
+                now,
+                pointer_owner=gate.state.pointer_owner,
+                frame_size=(w, h),
+                volume_unlocked=gate.state.volume_unlocked,
+            )
+            mouse_actions, system_actions, gate_state = gate.route(frame_out)
+            os_ctl.execute(mouse_actions)
+            if not mouse_actions:
+                now_m = time.monotonic()
+                if now_m - os_ctl._last_skip_log > 2.0:
+                    os_ctl._last_skip_log = now_m
+                    why = frame_out.debug_state.get("right_pose", "-")
+                    if assigned.right is None:
+                        why = "no-right-hand"
+                    elif gate_state.controls_locked:
+                        why = "controls-locked"
+                    elif not gate_state.armed:
+                        why = "disarmed"
+                    os_ctl._note(f"no MOVE ({why})")
+            try:
+                system_router.adopt_volume_baseline(gate_state.volume_baseline)
+                system_router.execute(system_actions)
+                for sa in system_actions:
+                    os_ctl._note(f"SYSTEM {sa.type.value}" + (f"={sa.value:.0f}" if sa.value is not None else ""))
+            except Exception as exc:
+                os_ctl._record(exc)
+            if system_router.volume_baseline is not None:
+                gate.state.volume_baseline = system_router.volume_baseline
+
+            if gate_state.pointer_owner == "left":
+                pointer = assigned.left
+            else:
+                pointer = assigned.right or assigned.left
+            lm_px = pointer.landmarks_px if pointer is not None else None
+            out = frame_out.to_overlay()
             sounds.handle(out.events)
 
             dt = now - t_prev
@@ -930,7 +1431,16 @@ def main() -> None:
                 fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
             st.session_state["fps"] = fps
 
-            view = render_frame(frame, out, lm_px, fps, os_ctl.live)
+            view = render_frame(
+                frame,
+                out,
+                lm_px,
+                fps,
+                os_ctl.live,
+                assigned=assigned,
+                armed=gate_state.armed,
+                action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
+            )
             ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok_enc:
                 show_image(frame_ph, jpeg.tobytes())
@@ -938,22 +1448,46 @@ def main() -> None:
                 hud.send(hud_frame(view, out))
 
             if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
+                mic_ph.info(mic_banner(voice))
+                if os_ctl.enabled:
+                    live_ph.success("🟢 OS cursor control is LIVE (wake or switch)")
+                else:
+                    live_ph.warning("⏸️ OS control paused — say wake or turn the switch on.")
                 metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
                 tele_ph.markdown(
                     telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
                     unsafe_allow_html=True,
+                )
+                gate_ph.caption(
+                    "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
+                        voice="ARMED" if gate_state.armed else "DISARMED",
+                        launcher="ON" if gate_state.launcher_mode else "OFF",
+                        lock="ON" if gate_state.controls_locked else "OFF",
+                        volume="ON" if gate_state.volume_unlocked else "OFF",
+                        pointer=gate_state.pointer_owner,
+                    )
                 )
                 if out.state == FSMState.NO_HAND:
                     status_ph.caption("No hand detected — raise one hand inside the Active Trackpad box.")
                 elif out.state == FSMState.OUT_OF_BOX:
                     status_ph.caption("Hand is outside the Active Trackpad box — cursor frozen until you come back.")
                 else:
-                    status_ph.caption(f"Index tip at {out.tip_px} px · cursor {out.cursor}")
+                    poses = frame_out.debug_state
+                    roles = []
+                    if assigned.left is not None:
+                        roles.append("left")
+                    if assigned.right is not None:
+                        roles.append("right")
+                    status_ph.caption(
+                        f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
+                    )
             frame_i += 1
     finally:
         # Runs on Streamlit reruns/stops too: drop any held button.
+        os_ctl.execute(gesture_engine.release())
         os_ctl.execute(engine.release())
         os_ctl.release_all()
+        system_router.release_held()
 
 
 if __name__ == "__main__":

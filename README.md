@@ -49,7 +49,9 @@ Settings → Privacy & security → Camera → allow desktop apps. No extra perm
 also elevated.
 
 ### Linux
-`pyautogui` needs an X11 session (Wayland is not supported) and `python3-tk`/`python3-dev`.
+`pyautogui` needs an X11 session (pure Wayland is not supported) and `python3-tk`/`python3-dev`.
+On GNOME XWayland the app rewrites the mutter xauth cookie onto `:0` so python-xlib can connect.
+Click **Arm controls** or gestures stay visual-only (DISARMED).
 
 ## Gestures
 
@@ -57,7 +59,7 @@ also elevated.
 |---|-----------|--------|
 | 1 | Index up, others curled | Move cursor |
 | 2 | Quick index + thumb pinch | Left click (on release) |
-| 3 | Index + thumb pinch held > 0.40 s | Click & drag (mouseDown → mouseUp on release) |
+| 3 | Index + thumb pinch held > 2.5 s | Click & drag (mouseDown → mouseUp on release) |
 | 4 | Middle + thumb pinch with index up | Right click (0.6 s cooldown) |
 | 5 | Peace sign (index + middle up) | Continuous vertical scroll: move hand up/down from where the pose started (further = faster) |
 | 6 | All five fingers open | Pause: freeze cursor and drop any drag; pointing again glides the cursor to your hand |
@@ -75,11 +77,41 @@ also elevated.
 Tip: point with the thumb held out to the side (an "L" shape). Clicks are edge-triggered, so a
 pinch only arms after the fingers have been clearly apart.
 
+## Two-Hand v1
+
+- Right hand controls mouse behavior:
+  - Open hand -> move cursor
+  - Thumb + index quick pinch -> left click
+  - Thumb + index pinch held ~2.5 s -> drag / text select
+  - Thumb + middle pinch -> right click
+  - Thumb + ring pinch -> middle click
+  - Index + middle close -> scroll
+  - Closed fist -> pause
+
+- Left hand controls system behavior:
+  - OK sign -> toggle launcher
+  - Peace sign -> unlock/lock volume slider
+  - Shaka sign -> lock all hand controls
+  - OK / circle then move left/right -> Super overview, then GNOME workspaces
+  - Thumb + middle pinch, flick index left/right -> tabs in the focused app (Ctrl+Tab)
+  - Open left hand, move left/right -> switch applications (Super+Tab held)
+  - Both index fingers crossed as an X -> close current tab/window (Ctrl+W)
+  - Open hand after unlock -> adjust volume by thumb-index distance
+
+### Current demo limitations
+
+- The app starts **DISARMED**. Arm and disarm from the Streamlit sidebar (**Arm controls** / **Disarm controls**), which call `ControlGate.handle_voice(VOICE_ACTIVATE / VOICE_DEACTIVATE)`.
+- **Voice is UI-arm + parse stub, not live speech.** `parse_voice_command` maps `Wake up buddy` / `sleep time buddy` to activate/deactivate. `VoiceCommandListener` only drains a deque that the camera loop never fills; there is no microphone thread and no offline grammar recognizer. Do not expect spoken wake/sleep to arm the live demo.
+- `_debug_force_*` remain test-only overrides. Live frames classify poses from palm-normalised landmarks (`extract_features` / `FingerStateDetector`) with pinch hysteresis and discrete-gesture cooldowns.
+- Linux system actions need X11 (`xdotool`) and PulseAudio (`pactl`). Missing tools are logged, not raised into the UI. Shaka lock is sticky until Disarm.
+
 ## Technical summary
 
 ```
-webcam ─► flip ─► MediaPipe Hands (1 hand, complexity 1) ─► 21 landmarks (px)
-        ─► features (palm-normalised) ─► finger states ─► FSM ─► 1€ filter ─► pyautogui
+webcam ─► flip ─► MediaPipe Hands (2 hands) ─► RoleAssigner
+        ─► TwoHandGestureEngine (palm-normalised poses, 1€, ROI→screen)
+        ─► ControlGate ─► OSController / LinuxSystemRouter
+HUD/status use that same two-hand action stream (not the one-hand FSM).
 ```
 
 - **Depth-invariant normalisation** — every pinch distance is divided by the palm scale

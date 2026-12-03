@@ -3,3 +3,6 @@ opencv-python>=4.8
 mediapipe>=0.10.14
 pyautogui>=0.9.54
 numpy>=1.24
+evdev>=1.6; sys_platform == "linux"
+vosk>=0.3.44
+sounddevice>=0.4.6

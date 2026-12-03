@@ -246,7 +246,7 @@ def test_pinch_hold_becomes_drag_and_releases():
     d = Driver()
     d.step("point", 15, center=(600, 450))
     d.clear()
-    d.step("pinch", 15, center=(600, 450))                 # 0.5 s > 0.40 s
+    d.step("pinch", 80, center=(600, 450))                 # ~2.67 s > 2.5 s hold
     assert d.types() == [ActionType.MOUSE_DOWN]
     assert d.engine.state == FSMState.DRAGGING
     down_pos = d.engine.cursor
@@ -260,8 +260,10 @@ def test_pinch_hold_becomes_drag_and_releases():
 def test_drag_start_does_not_jump():
     d = Driver()
     d.step("point", 15, center=(600, 450))
+    d.step("pinch", 74, center=(600, 450))
+    assert not d.engine.dragging
     frozen = d.engine.cursor
-    d.step("pinch", 14, center=(600, 450))
+    d.step("pinch", 3, center=(600, 450))
     assert d.engine.state == FSMState.DRAGGING
     assert abs(d.engine.cursor[0] - frozen[0]) <= 2 and abs(d.engine.cursor[1] - frozen[1]) <= 2
 
@@ -317,7 +319,7 @@ def test_scroll_deadzone_is_silent():
 def test_palm_clutch_releases_drag_and_freezes():
     d = Driver()
     d.step("point", 15, center=(600, 450))
-    d.step("pinch", 15, center=(600, 450))
+    d.step("pinch", 80, center=(600, 450))
     assert d.engine.dragging
     out = d.step("open", 4, center=(600, 450))
     assert out.state == FSMState.CLUTCH
@@ -369,7 +371,7 @@ def test_fist_does_not_click():
 def test_hand_loss_grace_then_release():
     d = Driver()
     d.step("point", 15)
-    d.step("pinch", 15)
+    d.step("pinch", 80)
     assert d.engine.dragging
     d.step(None, 3)                                        # 0.1 s dropout: keep drag
     assert d.engine.dragging
@@ -382,7 +384,7 @@ def test_hand_loss_grace_then_release():
 def test_reset_releases_drag():
     d = Driver()
     d.step("point", 15)
-    d.step("pinch", 15)
+    d.step("pinch", 80)
     acts = d.engine.reset()
     assert [a.type for a in acts] == [ActionType.MOUSE_UP]
     assert d.engine.state == FSMState.NO_HAND
@@ -400,6 +402,22 @@ def test_roi_mapping_corners():
     assert e.map_to_screen(320, 180, *FRAME) == (0.0, 0.0)
     assert e.map_to_screen(960, 540, *FRAME) == (SCREEN[0] - 1, SCREEN[1] - 1)
     assert e.map_to_screen(0, 0, *FRAME) == (0.0, 0.0)  # clamped
+
+
+def test_roi_sits_bottom_center():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.32, roi_placement="bottom"))
+    x0, y0, x1, y1 = e.roi(1280, 720)
+    assert x0 > 0 and x1 < 1280
+    assert (x0 + x1) / 2 == pytest.approx(640, abs=2)
+    assert y0 > 720 * 0.3
+    assert y1 > 720 * 0.9
+
+
+def test_roi_follows_hand_origin():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.32, roi_placement="hand"))
+    left = e.roi(1280, 720, origin=(300, 400))
+    right = e.roi(1280, 720, origin=(980, 400))
+    assert (left[0] + left[2]) / 2 < (right[0] + right[2]) / 2 - 200
 
 
 # --------------------------------------------------------------------------- #
@@ -457,7 +475,7 @@ def test_pinch_cancelled_when_leaving_box_does_not_click():
 def test_drag_survives_brief_exit_but_drops_after_window():
     d = Driver()
     d.step("point", 15, center=(640, 450))
-    d.step("pinch", 15, center=(640, 450))
+    d.step("pinch", 80, center=(640, 450))
     assert d.engine.dragging
     d.step("pinch", 6, center=(1150, 450))                 # 0.2 s outside: still held
     assert d.engine.dragging
