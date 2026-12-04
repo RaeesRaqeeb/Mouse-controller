@@ -102,18 +102,32 @@ _PALM_POINTS = (0, 5, 9, 13, 17)
 
 
 def indexes_form_x(left_lm: np.ndarray, right_lm: np.ndarray) -> bool:
-    """True when both index fingers cross like an X (tips near, directions not parallel)."""
+    """True when both index fingers clearly cross like an X (not just both raised nearby).
+
+    Loose tip-near checks caused accidental Ctrl+W while using two open hands on the
+    dual trackpads, which closed the Streamlit browser tab and looked like a crash.
+    """
     l_dir = left_lm[8] - left_lm[5]
     r_dir = right_lm[8] - right_lm[5]
     ln = float(np.linalg.norm(l_dir))
     rn = float(np.linalg.norm(r_dir))
-    if ln < 28.0 or rn < 28.0:
+    if ln < 40.0 or rn < 40.0:
         return False
-    if float(np.linalg.norm(left_lm[8] - right_lm[8])) > 160.0:
+    tip_dist = float(np.linalg.norm(left_lm[8] - right_lm[8]))
+    if tip_dist > 90.0:
+        return False
+    mcp_dist = float(np.linalg.norm(left_lm[5] - right_lm[5]))
+    # Tips must converge past the MCP spacing (crossing / pinching inward).
+    if tip_dist >= mcp_dist * 0.85:
         return False
     cos = float(np.dot(l_dir, r_dir) / (ln * rn))
-    return cos < 0.35
+    # Require roughly opposing directions (~90°+), not merely non-parallel.
+    return cos < 0.05
+
+
 _DISCRETE_COOLDOWN_S = 0.60
+_CLOSE_X_HOLD_S = 0.35
+_CLOSE_X_COOLDOWN_S = 1.0
 _FIST_MINIMIZE_HOLD_S = 1.0
 _POINTER_FREEZE_POSES = frozenset(
     {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
@@ -149,6 +163,7 @@ class TwoHandGestureEngine:
         self._app_switch_open = False
         self._fist_t0: float | None = None
         self._fist_fired = False
+        self._close_x_t0: float | None = None
 
     def update_config(self, **changes) -> None:
         self._mapper.update_config(**changes)
@@ -272,6 +287,7 @@ class TwoHandGestureEngine:
             self._left_pose = "idle"
             self._fist_t0 = None
             self._fist_fired = False
+            self._close_x_t0 = None
             return ended, {}, None
         # Dual sticky left pad follows the palm, so presence is enough (no fixed-side gate).
         if assigned.right is not None and self._forced_left_pose is None:
@@ -285,9 +301,17 @@ class TwoHandGestureEngine:
                 ended = self._stop_app_switcher()
                 self._left_pose = "close_x"
                 debug = {"left_pose": "close_x"}
-                if self._edge_discrete("close_x", timestamp):
+                if self._close_x_t0 is None:
+                    self._close_x_t0 = timestamp
+                held = timestamp - self._close_x_t0
+                if held >= _CLOSE_X_HOLD_S and self._edge_discrete(
+                    "close_x", timestamp, _CLOSE_X_COOLDOWN_S
+                ):
                     return ended + [SystemAction(SystemActionType.CLOSE_TAB)], debug, left_feat
                 return ended, debug, left_feat
+            self._close_x_t0 = None
+        else:
+            self._close_x_t0 = None
         pose = self._forced_left_pose
         feat = extract_features(assigned.left.landmarks_px, self._left_detector)
         if pose is None:

@@ -139,9 +139,9 @@ pinch only arms after the fingers have been clearly apart.
   - Peace sign -> unlock/lock volume slider
   - Shaka sign -> lock all hand controls
   - OK / circle then move left/right -> Super overview, then GNOME workspaces
-  - Thumb + middle pinch, flick index left/right -> tabs in the focused app (Ctrl+Tab)
+  - Thumb + middle pinch with index up, then flick: index left → Ctrl+Tab (next tab); index right → Ctrl+Shift+Tab (previous). Vertical flick: up = previous, down = next
   - Open left hand, move left/right -> switch applications (Super+Tab held)
-  - Both index fingers crossed as an X -> close current tab/window (Ctrl+W)
+  - Both index fingers held in a clear X (~0.35 s) -> close current tab/window (Ctrl+W); open dual-hand use should not trigger this
   - Open hand after unlock -> adjust volume by thumb-index distance
 
 ### Current demo limitations

@@ -93,24 +93,28 @@ def main(argv: list[str] | None = None) -> int:
             h, w = frame.shape[:2]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             now = time.perf_counter()
-            observations = tracker.process(rgb, (w, h))
-            assigned = role_assigner.assign(observations, (w, h))
-            frame_out = gesture_engine.process(
-                assigned,
-                now,
-                pointer_owner=gate.state.pointer_owner,
-                frame_size=(w, h),
-                volume_unlocked=gate.state.volume_unlocked,
-            )
-            mouse_actions, system_actions, gate_state = gate.route(frame_out)
-            os_ctl.execute(mouse_actions)
             try:
-                system_router.adopt_volume_baseline(gate_state.volume_baseline)
-                system_router.execute(system_actions)
+                observations = tracker.process(rgb, (w, h))
+                assigned = role_assigner.assign(observations, (w, h))
+                frame_out = gesture_engine.process(
+                    assigned,
+                    now,
+                    pointer_owner=gate.state.pointer_owner,
+                    frame_size=(w, h),
+                    volume_unlocked=gate.state.volume_unlocked,
+                )
+                mouse_actions, system_actions, gate_state = gate.route(frame_out)
+                os_ctl.execute(mouse_actions)
+                try:
+                    system_router.adopt_volume_baseline(gate_state.volume_baseline)
+                    system_router.execute(system_actions)
+                except Exception as exc:
+                    os_ctl._record(exc)
+                if system_router.volume_baseline is not None:
+                    gate.state.volume_baseline = system_router.volume_baseline
             except Exception as exc:
                 os_ctl._record(exc)
-            if system_router.volume_baseline is not None:
-                gate.state.volume_baseline = system_router.volume_baseline
+                time.sleep(0.05)
     finally:
         os_ctl.execute(gesture_engine.release())
         os_ctl.release_all()

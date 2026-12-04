@@ -387,8 +387,37 @@ def test_both_index_fingers_forming_x_closes_tab():
     engine = TwoHandGestureEngine(SCREEN)
     left = _crossed_index_obs("left", (520.0, 360.0), (640.0, 480.0))
     right = _crossed_index_obs("right", (760.0, 360.0), (620.0, 480.0))
-    out = engine.process(AssignedHands(left=left, right=right, rejected=[]), 0.0, frame_size=FRAME)
+    hands = AssignedHands(left=left, right=right, rejected=[])
+    early = engine.process(hands, 0.0, frame_size=FRAME)
+    assert SystemActionType.CLOSE_TAB not in [a.type for a in early.system_actions]
+    out = engine.process(hands, 0.40, frame_size=FRAME)
     assert SystemActionType.CLOSE_TAB in [a.type for a in out.system_actions]
+
+
+def test_two_open_hands_do_not_close_tab():
+    """Regression: dual-hand trackpad use must not fire Ctrl+W and kill the Streamlit tab."""
+    engine = TwoHandGestureEngine(SCREEN)
+    left = _pose_obs("left", "open", center=(400.0, 360.0))
+    right = _pose_obs("right", "open", center=(900.0, 400.0))
+    hands = AssignedHands(left=left, right=right, rejected=[])
+    engine.process(hands, 0.0, frame_size=FRAME)
+    out = engine.process(hands, 0.50, frame_size=FRAME)
+    assert SystemActionType.CLOSE_TAB not in [a.type for a in out.system_actions]
+
+
+def test_workspace_flick_right_is_tab_prev_left_is_next():
+    """Mirrored frame: index flick right → Ctrl+Shift+Tab; left → Ctrl+Tab."""
+    engine = TwoHandGestureEngine(SCREEN)
+    base = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    rightward = _pose_obs("left", "workspace", center=(520.0, 360.0))
+    prev = engine.process(AssignedHands(left=rightward, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in prev.system_actions] == [SystemActionType.TAB_PREV]
+    engine2 = TwoHandGestureEngine(SCREEN)
+    engine2.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    leftward = _pose_obs("left", "workspace", center=(280.0, 360.0))
+    nxt = engine2.process(AssignedHands(left=leftward, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in nxt.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
 
 
 def test_left_hand_never_moves_the_cursor():

@@ -1122,7 +1122,7 @@ GESTURE_GUIDE = """
   <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
   <div class="n">L</div><div class="a"><b>Left · closed fist held ~1 s</b><br>Minimize the focused window (Super+H)</div>
   <div class="n">L</div><div class="a"><b>Left · OK / circle then move left/right</b><br>Super opens Overview; swipe to change GNOME workspaces</div>
-  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, flick index</b><br>Switch tabs in the focused app (Ctrl+Tab)</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up, flick</b><br>Tabs: flick index left → Ctrl+Tab (next); right → Ctrl+Shift+Tab (prev)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand, move left/right</b><br>Switch applications (Cursor, browser, …)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
@@ -1570,109 +1570,119 @@ def main() -> None:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
             now = time.perf_counter()
-            apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
-
-            observations = tracker.process(rgb, (w, h))
-            assigned = role_assigner.assign(observations, (w, h))
-            frame_out = gesture_engine.process(
-                assigned,
-                now,
-                pointer_owner=gate.state.pointer_owner,
-                frame_size=(w, h),
-                volume_unlocked=gate.state.volume_unlocked,
-            )
-            mouse_actions, system_actions, gate_state = gate.route(frame_out)
-            os_ctl.execute(mouse_actions)
-            if not mouse_actions:
-                now_m = time.monotonic()
-                if now_m - os_ctl._last_skip_log > 2.0:
-                    os_ctl._last_skip_log = now_m
-                    why = frame_out.debug_state.get("right_pose", "-")
-                    if assigned.right is None:
-                        why = "no-right-hand"
-                    elif gate_state.controls_locked:
-                        why = "controls-locked"
-                    elif not gate_state.armed:
-                        why = "disarmed"
-                    os_ctl._note(f"no MOVE ({why})")
             try:
-                system_router.adopt_volume_baseline(gate_state.volume_baseline)
-                system_router.execute(system_actions)
-                for sa in system_actions:
-                    os_ctl._note(f"SYSTEM {sa.type.value}" + (f"={sa.value:.0f}" if sa.value is not None else ""))
+                apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
+
+                observations = tracker.process(rgb, (w, h))
+                assigned = role_assigner.assign(observations, (w, h))
+                frame_out = gesture_engine.process(
+                    assigned,
+                    now,
+                    pointer_owner=gate.state.pointer_owner,
+                    frame_size=(w, h),
+                    volume_unlocked=gate.state.volume_unlocked,
+                )
+                mouse_actions, system_actions, gate_state = gate.route(frame_out)
+                os_ctl.execute(mouse_actions)
+                if not mouse_actions:
+                    now_m = time.monotonic()
+                    if now_m - os_ctl._last_skip_log > 2.0:
+                        os_ctl._last_skip_log = now_m
+                        why = frame_out.debug_state.get("right_pose", "-")
+                        if assigned.right is None:
+                            why = "no-right-hand"
+                        elif gate_state.controls_locked:
+                            why = "controls-locked"
+                        elif not gate_state.armed:
+                            why = "disarmed"
+                        os_ctl._note(f"no MOVE ({why})")
+                try:
+                    system_router.adopt_volume_baseline(gate_state.volume_baseline)
+                    system_router.execute(system_actions)
+                    for sa in system_actions:
+                        os_ctl._note(
+                            f"SYSTEM {sa.type.value}"
+                            + (f"={sa.value:.0f}" if sa.value is not None else "")
+                        )
+                except Exception as exc:
+                    os_ctl._record(exc)
+                if system_router.volume_baseline is not None:
+                    gate.state.volume_baseline = system_router.volume_baseline
+
+                if gate_state.pointer_owner == "left":
+                    pointer = assigned.left
+                else:
+                    pointer = assigned.right or assigned.left
+                lm_px = pointer.landmarks_px if pointer is not None else None
+                out = frame_out.to_overlay()
+                sounds.handle(out.events)
+
+                dt = now - t_prev
+                t_prev = now
+                if dt > 0:
+                    inst = 1.0 / dt
+                    fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
+                st.session_state["fps"] = fps
+
+                if frame_i % PREVIEW_EVERY_N_FRAMES == 0:
+                    view = render_frame(
+                        frame,
+                        out,
+                        lm_px,
+                        fps,
+                        os_ctl.live,
+                        assigned=assigned,
+                        armed=gate_state.armed,
+                        action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
+                    )
+                    ok_enc, jpeg = cv2.imencode(
+                        ".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY]
+                    )
+                    if ok_enc:
+                        show_image(frame_ph, jpeg.tobytes())
+                    if hud_on and hud.running:
+                        hud.send(hud_frame(view, out))
+
+                if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
+                    mic_ph.info(mic_banner(voice))
+                    if os_ctl.enabled:
+                        live_ph.success("OS cursor is live.")
+                    else:
+                        live_ph.warning("OS control paused — say wake or turn Enable OS cursor on.")
+                    metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
+                    tele_ph.markdown(
+                        telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
+                        unsafe_allow_html=True,
+                    )
+                    gate_ph.caption(
+                        "Voice: {voice} · Launcher: {launcher} · Lock: {lock} · Volume: {volume} · Pointer: {pointer}".format(
+                            voice="ARMED" if gate_state.armed else "DISARMED",
+                            launcher="ON" if gate_state.launcher_mode else "OFF",
+                            lock="ON" if gate_state.controls_locked else "OFF",
+                            volume="ON" if gate_state.volume_unlocked else "OFF",
+                            pointer=gate_state.pointer_owner,
+                        )
+                    )
+                    if out.state == FSMState.NO_HAND:
+                        status_ph.caption("No hand detected — raise a hand in view.")
+                    elif out.state == FSMState.OUT_OF_BOX:
+                        status_ph.caption("Right hand cut off / out of track — cursor frozen.")
+                    else:
+                        poses = frame_out.debug_state
+                        roles = []
+                        if assigned.left is not None:
+                            roles.append("left")
+                        if assigned.right is not None:
+                            roles.append("right")
+                        status_ph.caption(
+                            f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
+                        )
             except Exception as exc:
+                # Keep the camera loop alive: MediaPipe / gesture glitches must not
+                # tear down Streamlit (which feels like the app "suddenly closed").
                 os_ctl._record(exc)
-            if system_router.volume_baseline is not None:
-                gate.state.volume_baseline = system_router.volume_baseline
-
-            if gate_state.pointer_owner == "left":
-                pointer = assigned.left
-            else:
-                pointer = assigned.right or assigned.left
-            lm_px = pointer.landmarks_px if pointer is not None else None
-            out = frame_out.to_overlay()
-            sounds.handle(out.events)
-
-            dt = now - t_prev
-            t_prev = now
-            if dt > 0:
-                inst = 1.0 / dt
-                fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
-            st.session_state["fps"] = fps
-
-            if frame_i % PREVIEW_EVERY_N_FRAMES == 0:
-                view = render_frame(
-                    frame,
-                    out,
-                    lm_px,
-                    fps,
-                    os_ctl.live,
-                    assigned=assigned,
-                    armed=gate_state.armed,
-                    action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
-                )
-                ok_enc, jpeg = cv2.imencode(
-                    ".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY]
-                )
-                if ok_enc:
-                    show_image(frame_ph, jpeg.tobytes())
-                if hud_on and hud.running:
-                    hud.send(hud_frame(view, out))
-
-            if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
-                mic_ph.info(mic_banner(voice))
-                if os_ctl.enabled:
-                    live_ph.success("OS cursor is live.")
-                else:
-                    live_ph.warning("OS control paused — say wake or turn Enable OS cursor on.")
-                metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
-                tele_ph.markdown(
-                    telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
-                    unsafe_allow_html=True,
-                )
-                gate_ph.caption(
-                    "Voice: {voice} · Launcher: {launcher} · Lock: {lock} · Volume: {volume} · Pointer: {pointer}".format(
-                        voice="ARMED" if gate_state.armed else "DISARMED",
-                        launcher="ON" if gate_state.launcher_mode else "OFF",
-                        lock="ON" if gate_state.controls_locked else "OFF",
-                        volume="ON" if gate_state.volume_unlocked else "OFF",
-                        pointer=gate_state.pointer_owner,
-                    )
-                )
-                if out.state == FSMState.NO_HAND:
-                    status_ph.caption("No hand detected — raise one hand inside the Active Trackpad box.")
-                elif out.state == FSMState.OUT_OF_BOX:
-                    status_ph.caption("Hand is outside the Active Trackpad box — cursor frozen until you come back.")
-                else:
-                    poses = frame_out.debug_state
-                    roles = []
-                    if assigned.left is not None:
-                        roles.append("left")
-                    if assigned.right is not None:
-                        roles.append("right")
-                    status_ph.caption(
-                        f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
-                    )
+                status_ph.error(f"Frame error (continuing): {exc}")
+                time.sleep(0.05)
             frame_i += 1
     finally:
         # Runs on Streamlit reruns/stops too: drop any held button.
