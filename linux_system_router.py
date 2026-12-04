@@ -25,6 +25,7 @@ class LinuxSystemRouter:
                         e.KEY_PAGEDOWN,
                         e.KEY_PAGEUP,
                         e.KEY_W,
+                        e.KEY_H,
                     ]
                 },
                 name="Air Mouse Keys",
@@ -247,6 +248,13 @@ class LinuxSystemRouter:
                     self._press_combo("ctrl+w", "ctrl+w", e.KEY_LEFTCTRL, e.KEY_W)
                 else:
                     self._press_combo("ctrl+w", "ctrl+w")
+            elif action.type == SystemActionType.MINIMIZE_WINDOW:
+                # GNOME default: Super+H minimizes the focused window.
+                e = self._e
+                if e is not None:
+                    self._press_combo("Super_L+h", "super+h", e.KEY_LEFTMETA, e.KEY_H)
+                else:
+                    self._press_combo("Super_L+h", "super+h")
             elif action.type == SystemActionType.SET_VOLUME and action.value is not None:
                 if self._volume_baseline is None:
                     self._volume_baseline = self.current_volume_percent()
