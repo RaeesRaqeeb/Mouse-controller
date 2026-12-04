@@ -3,6 +3,7 @@
 Control your computer's real cursor with one hand in front of a webcam.
 Streamlit dashboard + OpenCV + MediaPipe Hands + a geometric gesture state machine + a 1€ filter.
 
+Video demonstration : https://youtu.be/qNiediH1QSU
 ## Setup
 
 Python 3.9 – 3.13 (whatever MediaPipe ships wheels for).
