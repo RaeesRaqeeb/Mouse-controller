@@ -90,6 +90,65 @@ def test_roi_box_follows_the_right_hand():
     assert abs((ry0 + ry1) / 2 - 0.55 * FRAME[1]) < 40
 
 
+def test_dual_rois_follow_each_hand_independently():
+    from gestures import GestureConfig
+
+    cfg = GestureConfig(roi_margin=0.28, roi_placement="dual")
+    engine = TwoHandGestureEngine(SCREEN, cfg)
+    a = engine.process(
+        AssignedHands(
+            left=_pose_obs("left", "open", center=(320.0, 400.0)),
+            right=_pose_obs("right", "open", center=(900.0, 360.0)),
+            rejected=[],
+        ),
+        0.0,
+        frame_size=FRAME,
+    )
+    b = engine.process(
+        AssignedHands(
+            left=_pose_obs("left", "open", center=(400.0, 500.0)),
+            right=_pose_obs("right", "open", center=(1000.0, 280.0)),
+            rejected=[],
+        ),
+        0.1,
+        frame_size=FRAME,
+    )
+    assert (a.roi_px[0] + a.roi_px[2]) / 2 < (b.roi_px[0] + b.roi_px[2]) / 2 - 50
+    assert (a.left_roi_px[0] + a.left_roi_px[2]) / 2 < (b.left_roi_px[0] + b.left_roi_px[2]) / 2 - 40
+    # Pads stick to palms: right pad rises when the right hand rises; left pad drops when left drops.
+    assert (b.roi_px[1] + b.roi_px[3]) / 2 < (a.roi_px[1] + a.roi_px[3]) / 2 - 40
+    assert (b.left_roi_px[1] + b.left_roi_px[3]) / 2 > (a.left_roi_px[1] + a.left_roi_px[3]) / 2 + 40
+
+
+def test_dual_right_hand_pad_moves_cursor_anywhere_on_frame():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(SCREEN, GestureConfig(roi_margin=0.28, roi_placement="dual"))
+    # Sticky right pad: cursor keeps moving even on the left half of the frame.
+    out = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(320.0, 360.0)), rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    assert out.in_box
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+    assert abs((out.roi_px[0] + out.roi_px[2]) / 2 - 320) < 60
+
+
+def test_dual_left_hand_motion_does_not_kill_mouse():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(SCREEN, GestureConfig(roi_margin=0.28, roi_placement="dual"))
+    right = _pose_obs("right", "open", center=(900.0, 360.0))
+    left_a = _pose_obs("left", "open", center=(320.0, 360.0))
+    left_b = _pose_obs("left", "open", center=(500.0, 200.0))
+    engine.process(AssignedHands(left=left_a, right=right, rejected=[]), 0.0, frame_size=FRAME)
+    out = engine.process(AssignedHands(left=left_b, right=right, rejected=[]), 0.1, frame_size=FRAME)
+    assert out.in_box
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+    assert abs((out.left_roi_px[0] + out.left_roi_px[2]) / 2 - 500) < 60
+
+
 def test_quick_index_thumb_pinch_is_left_click_not_drag():
     engine = TwoHandGestureEngine(SCREEN)
     pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
@@ -100,11 +159,37 @@ def test_quick_index_thumb_pinch_is_left_click_not_drag():
         0.4,
         frame_size=FRAME,
     )
-    types = [a.type for a in opened.mouse_actions]
+    # First release is deferred so a second pinch can become a double-click.
+    assert ActionType.CLICK not in [a.type for a in opened.mouse_actions]
+    assert ActionType.MOUSE_DOWN not in [a.type for a in opened.mouse_actions]
+    late = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]),
+        0.80,
+        frame_size=FRAME,
+    )
+    types = [a.type for a in late.mouse_actions]
     assert ActionType.CLICK in types
+    assert ActionType.DOUBLE_CLICK not in types
     assert ActionType.RIGHT_CLICK not in types
     assert ActionType.MOUSE_DOWN not in types
     assert ActionType.MOUSE_UP not in types
+
+
+def test_two_quick_pinches_emit_double_click():
+    engine = TwoHandGestureEngine(SCREEN)
+    pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
+    open_h = AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[])
+    engine.process(pinch, 0.0, frame_size=FRAME)
+    engine.process(open_h, 0.15, frame_size=FRAME)  # first release — pending
+    engine.process(pinch, 0.28, frame_size=FRAME)   # second pinch
+    second = engine.process(open_h, 0.40, frame_size=FRAME)
+    types = [a.type for a in second.mouse_actions]
+    assert ActionType.DOUBLE_CLICK in types
+    assert ActionType.CLICK not in types
+    assert ActionType.MOUSE_DOWN not in types
+    # No stray single click after the double.
+    later = engine.process(open_h, 0.90, frame_size=FRAME)
+    assert ActionType.CLICK not in [a.type for a in later.mouse_actions]
 
 
 def test_index_thumb_pinch_drag_only_after_hold():
@@ -328,8 +413,64 @@ def test_both_index_fingers_forming_x_closes_tab():
     engine = TwoHandGestureEngine(SCREEN)
     left = _crossed_index_obs("left", (520.0, 360.0), (640.0, 480.0))
     right = _crossed_index_obs("right", (760.0, 360.0), (620.0, 480.0))
-    out = engine.process(AssignedHands(left=left, right=right, rejected=[]), 0.0, frame_size=FRAME)
+    hands = AssignedHands(left=left, right=right, rejected=[])
+    early = engine.process(hands, 0.0, frame_size=FRAME)
+    assert SystemActionType.CLOSE_TAB not in [a.type for a in early.system_actions]
+    out = engine.process(hands, 0.40, frame_size=FRAME)
     assert SystemActionType.CLOSE_TAB in [a.type for a in out.system_actions]
+
+
+def test_two_open_hands_do_not_close_tab():
+    """Regression: dual-hand trackpad use must not fire Ctrl+W and kill the Streamlit tab."""
+    engine = TwoHandGestureEngine(SCREEN)
+    left = _pose_obs("left", "open", center=(400.0, 360.0))
+    right = _pose_obs("right", "open", center=(900.0, 400.0))
+    hands = AssignedHands(left=left, right=right, rejected=[])
+    engine.process(hands, 0.0, frame_size=FRAME)
+    out = engine.process(hands, 0.50, frame_size=FRAME)
+    assert SystemActionType.CLOSE_TAB not in [a.type for a in out.system_actions]
+
+
+def test_workspace_flick_right_is_tab_prev_left_is_next():
+    """Mirrored frame: index flick right → Ctrl+Shift+Tab; left → Ctrl+Tab."""
+    engine = TwoHandGestureEngine(SCREEN)
+    base = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    engine.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    rightward = _pose_obs("left", "workspace", center=(520.0, 360.0))
+    prev = engine.process(AssignedHands(left=rightward, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in prev.system_actions] == [SystemActionType.TAB_PREV]
+    engine2 = TwoHandGestureEngine(SCREEN)
+    engine2.process(AssignedHands(left=base, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    leftward = _pose_obs("left", "workspace", center=(280.0, 360.0))
+    nxt = engine2.process(AssignedHands(left=leftward, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in nxt.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+
+
+def test_workspace_flick_rebound_does_not_fire_opposite_tab():
+    """After next (down), returning the index up must not fire previous."""
+    engine = TwoHandGestureEngine(SCREEN)
+    rest = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    down = _pose_obs("left", "workspace", center=(400.0, 480.0))
+    engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    nxt = engine.process(AssignedHands(left=down, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in nxt.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+    rebound = engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.40, frame_size=FRAME)
+    assert rebound.system_actions == []
+    # Same-direction again after rebound should still advance (continuous next).
+    again = engine.process(AssignedHands(left=down, right=None, rejected=[]), 0.65, frame_size=FRAME)
+    assert [a.type for a in again.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+
+
+def test_workspace_flick_rebound_ignores_opposite_after_prev():
+    """After previous (up), returning down must not fire next."""
+    engine = TwoHandGestureEngine(SCREEN)
+    rest = _pose_obs("left", "workspace", center=(400.0, 400.0))
+    up = _pose_obs("left", "workspace", center=(400.0, 280.0))
+    engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    prev = engine.process(AssignedHands(left=up, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in prev.system_actions] == [SystemActionType.TAB_PREV]
+    rebound = engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.40, frame_size=FRAME)
+    assert rebound.system_actions == []
 
 
 def test_left_hand_never_moves_the_cursor():
