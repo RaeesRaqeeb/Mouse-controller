@@ -98,6 +98,7 @@ class FSMState(str, Enum):
 class ActionType(str, Enum):
     MOVE = "move"
     CLICK = "click"
+    DOUBLE_CLICK = "double_click"
     MOUSE_DOWN = "mouse_down"
     MOUSE_UP = "mouse_up"
     RIGHT_CLICK = "right_click"
@@ -135,6 +136,7 @@ class GestureConfig:
     pre_click_factor: float = 1.25     # pre-pinch velocity deadband
     release_factor: float = 1.15       # hysteresis for releasing a pinch
     hold_time: float = 2.50            # s, pinch hold that becomes a drag
+    double_click_gap: float = 0.35     # s, max gap between two quick pinches for double-click
     right_click_cooldown: float = 0.60  # s
     scroll_sensitivity: float = 18.0   # lines / s at one palm-length past the deadzone (x2)
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored

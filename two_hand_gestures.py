@@ -157,6 +157,8 @@ class TwoHandGestureEngine:
         self._had_pointer = False
         self._pinch_entry = False
         self._pinch_t0 = 0.0
+        self._pending_click_t: float | None = None
+        self._pending_click_pos: tuple[int, int] | None = None
         self._right_click_held = False
         self._middle_click_held = False
         self._tab_anchor_x: float | None = None
@@ -189,10 +191,24 @@ class TwoHandGestureEngine:
         self._dragging = False
         self._pinch_entry = False
         self._pinch_t0 = 0.0
+        self._pending_click_t = None
+        self._pending_click_pos = None
         self._right_click_held = False
         self._middle_click_held = False
         self._scroll_anchor = None
         return actions
+
+    def _flush_pending_click(self, timestamp: float, force: bool = False) -> list[Action]:
+        """Emit a deferred single click once the double-click gap has passed."""
+        if self._pending_click_t is None or self._pending_click_pos is None:
+            return []
+        gap = self.config.double_click_gap
+        if not force and (timestamp - self._pending_click_t) <= gap:
+            return []
+        x, y = self._pending_click_pos
+        self._pending_click_t = None
+        self._pending_click_pos = None
+        return [Action(ActionType.CLICK, x, y)]
 
     def _edge_discrete(self, name: str, timestamp: float, cooldown: float = _DISCRETE_COOLDOWN_S) -> bool:
         last = self._last_discrete.get(name, -1e9)
@@ -524,14 +540,17 @@ class TwoHandGestureEngine:
             )
 
         if use_right_poses and pose == "fist":
+            mouse.extend(self._flush_pending_click(timestamp, force=True))
             mouse.extend(self.release())
         elif use_right_poses and pose in ("drag_start",):
+            mouse.extend(self._flush_pending_click(timestamp, force=True))
             self._dragging = True
             self._pinch_entry = True
             mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose in ("drag_hold",):
             if not self._dragging:
+                mouse.extend(self._flush_pending_click(timestamp, force=True))
                 self._dragging = True
                 mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
             mouse.append(Action(ActionType.MOVE, *cursor))
@@ -541,23 +560,28 @@ class TwoHandGestureEngine:
                 self._pinch_t0 = timestamp
             held = timestamp - self._pinch_t0
             if held >= self.config.hold_time:
+                # Long hold becomes drag; any deferred single click fires first.
+                mouse.extend(self._flush_pending_click(timestamp, force=True))
                 if not self._dragging:
                     self._dragging = True
                     mouse.append(Action(ActionType.MOUSE_DOWN, *cursor))
                 mouse.append(Action(ActionType.MOVE, *cursor))
         elif use_right_poses and pose == "right_click":
+            mouse.extend(self._flush_pending_click(timestamp, force=True))
             if self._forced_right_pose == "right_click":
                 mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
             elif not self._right_click_held and self._edge_discrete("right_click", timestamp):
                 mouse.append(Action(ActionType.RIGHT_CLICK, *cursor))
             self._right_click_held = True
         elif use_right_poses and pose == "middle_click":
+            mouse.extend(self._flush_pending_click(timestamp, force=True))
             if self._forced_right_pose == "middle_click":
                 mouse.append(Action(ActionType.MIDDLE_CLICK, *cursor))
             elif not self._middle_click_held and self._edge_discrete("middle_click", timestamp):
                 mouse.append(Action(ActionType.MIDDLE_CLICK, *cursor))
             self._middle_click_held = True
         elif use_right_poses and pose in ("scroll_up", "scroll_down", "scroll"):
+            mouse.extend(self._flush_pending_click(timestamp, force=True))
             if pose == "scroll_up":
                 amount = 1.0
             elif pose == "scroll_down":
@@ -574,7 +598,21 @@ class TwoHandGestureEngine:
                 mouse.append(Action(ActionType.SCROLL, amount=amount))
         else:
             if use_right_poses and self._pinch_entry and not self._dragging:
-                mouse.append(Action(ActionType.CLICK, *cursor))
+                gap = self.config.double_click_gap
+                if (
+                    self._pending_click_t is not None
+                    and self._pending_click_pos is not None
+                    and (timestamp - self._pending_click_t) <= gap
+                ):
+                    # Second quick pinch release within the gap → double-click.
+                    x, y = self._pending_click_pos
+                    mouse.append(Action(ActionType.DOUBLE_CLICK, x, y))
+                    self._pending_click_t = None
+                    self._pending_click_pos = None
+                else:
+                    # Defer the first release so a second pinch can upgrade it.
+                    self._pending_click_t = timestamp
+                    self._pending_click_pos = cursor
             elif self._dragging and use_right_poses:
                 mouse.append(Action(ActionType.MOUSE_UP, *cursor))
             self._dragging = False
@@ -583,6 +621,7 @@ class TwoHandGestureEngine:
             if pose != "fist":
                 mouse.append(Action(ActionType.MOVE, *cursor))
             self._scroll_anchor = None
+            mouse.extend(self._flush_pending_click(timestamp))
 
         if pose not in ("right_click",):
             self._right_click_held = False
@@ -638,6 +677,8 @@ class TwoHandGestureEngine:
 
         # The left hand never drives the pointer — only system poses (OK / peace / shaka).
         if assigned.right is None:
+            lost_clicks = self._flush_pending_click(timestamp, force=True)
+            lost_clicks.extend(self.release())
             if self._had_pointer:
                 events.append(GestureEvent.HAND_LOST)
             self._had_pointer = False
@@ -645,6 +686,7 @@ class TwoHandGestureEngine:
             if assigned.left is not None:
                 overlay = _POSE_FSM.get(self._left_pose, FSMState.IDLE)
             return TwoHandFrameOutput(
+                mouse_actions=lost_clicks,
                 system_actions=left_actions,
                 pointer_owner="none",
                 debug_state=left_debug,

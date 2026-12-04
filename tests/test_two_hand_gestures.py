@@ -159,11 +159,37 @@ def test_quick_index_thumb_pinch_is_left_click_not_drag():
         0.4,
         frame_size=FRAME,
     )
-    types = [a.type for a in opened.mouse_actions]
+    # First release is deferred so a second pinch can become a double-click.
+    assert ActionType.CLICK not in [a.type for a in opened.mouse_actions]
+    assert ActionType.MOUSE_DOWN not in [a.type for a in opened.mouse_actions]
+    late = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[]),
+        0.80,
+        frame_size=FRAME,
+    )
+    types = [a.type for a in late.mouse_actions]
     assert ActionType.CLICK in types
+    assert ActionType.DOUBLE_CLICK not in types
     assert ActionType.RIGHT_CLICK not in types
     assert ActionType.MOUSE_DOWN not in types
     assert ActionType.MOUSE_UP not in types
+
+
+def test_two_quick_pinches_emit_double_click():
+    engine = TwoHandGestureEngine(SCREEN)
+    pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
+    open_h = AssignedHands(left=None, right=_pose_obs("right", "open"), rejected=[])
+    engine.process(pinch, 0.0, frame_size=FRAME)
+    engine.process(open_h, 0.15, frame_size=FRAME)  # first release — pending
+    engine.process(pinch, 0.28, frame_size=FRAME)   # second pinch
+    second = engine.process(open_h, 0.40, frame_size=FRAME)
+    types = [a.type for a in second.mouse_actions]
+    assert ActionType.DOUBLE_CLICK in types
+    assert ActionType.CLICK not in types
+    assert ActionType.MOUSE_DOWN not in types
+    # No stray single click after the double.
+    later = engine.process(open_h, 0.90, frame_size=FRAME)
+    assert ActionType.CLICK not in [a.type for a in later.mouse_actions]
 
 
 def test_index_thumb_pinch_drag_only_after_hold():

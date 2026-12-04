@@ -126,7 +126,7 @@ pinch only arms after the fingers have been clearly apart.
 
 - Right hand controls mouse behavior:
   - Open hand -> move cursor
-  - Thumb + index quick pinch -> left click
+  - Thumb + index quick pinch -> left click; two quick separate pinches -> double-click
   - Thumb + index pinch held ~2.5 s -> drag / text select
   - Thumb + middle pinch -> right click
   - Thumb + ring pinch -> middle click

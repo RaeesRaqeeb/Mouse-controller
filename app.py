@@ -410,6 +410,18 @@ class OSController:
                     else:
                         pg.click(a.x, a.y)
                     self._note(f"LEFT_CLICK @ ({a.x},{a.y})")
+                elif a.type == ActionType.DOUBLE_CLICK:
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_LEFT)
+                        time.sleep(0.04)
+                        self._uinput_click(self._e.BTN_LEFT)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "40", "1"])
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.doubleClick(a.x, a.y)
+                    self._note(f"DOUBLE_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_DOWN:
                     self._move_pointer(int(a.x or 0), int(a.y or 0))
                     if self._uinput is not None:
@@ -1114,7 +1126,7 @@ div[data-testid="stImage"] img {
 GESTURE_GUIDE = """
 <div class="am-g">
   <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
-  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Left click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Left click; two quick pinches = double-click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + index pinch held ~2.5 s</b><br>Then move to select text or drag; open the hand to drop</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
