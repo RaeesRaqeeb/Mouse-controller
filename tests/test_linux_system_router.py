@@ -65,6 +65,15 @@ def test_close_tab_uses_ctrl_w(mock_run, _which):
 
 @patch("linux_system_router.shutil.which", side_effect=_which_pactl)
 @patch("linux_system_router.subprocess.run")
+def test_minimize_window_uses_super_h(mock_run, _which):
+    router = LinuxSystemRouter()
+    router._key_ui = None
+    router.execute([SystemAction(SystemActionType.MINIMIZE_WINDOW)])
+    mock_run.assert_called_once_with(["xdotool", "key", "Super_L+h"], check=True)
+
+
+@patch("linux_system_router.shutil.which", side_effect=_which_pactl)
+@patch("linux_system_router.subprocess.run")
 def test_launcher_toggle_uses_super_key(mock_run, _which):
     router = LinuxSystemRouter()
     router._key_ui = None

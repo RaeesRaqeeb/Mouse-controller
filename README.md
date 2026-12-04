@@ -134,6 +134,7 @@ pinch only arms after the fingers have been clearly apart.
   - Closed fist -> pause
 
 - Left hand controls system behavior:
+  - Closed fist held ~1 s -> minimize focused window (Super+H); was previously unused on the left
   - OK sign -> toggle launcher
   - Peace sign -> unlock/lock volume slider
   - Shaka sign -> lock all hand controls

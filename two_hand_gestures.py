@@ -37,6 +37,7 @@ class SystemActionType(str, Enum):
     APP_SWITCH_HOLD = "app_switch_hold"
     APP_SWITCH_END = "app_switch_end"
     CLOSE_TAB = "close_tab"
+    MINIMIZE_WINDOW = "minimize_window"
     SET_VOLUME = "set_volume"
     ROLLBACK_VOLUME = "rollback_volume"
 
@@ -111,6 +112,7 @@ def indexes_form_x(left_lm: np.ndarray, right_lm: np.ndarray) -> bool:
     cos = float(np.dot(l_dir, r_dir) / (ln * rn))
     return cos < 0.35
 _DISCRETE_COOLDOWN_S = 0.60
+_FIST_MINIMIZE_HOLD_S = 1.0
 _POINTER_FREEZE_POSES = frozenset(
     {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
 )
@@ -143,6 +145,8 @@ class TwoHandGestureEngine:
         self._tab_anchor_x: float | None = None
         self._tab_anchor_y: float | None = None
         self._app_switch_open = False
+        self._fist_t0: float | None = None
+        self._fist_fired = False
 
     def update_config(self, **changes) -> None:
         self._mapper.update_config(**changes)
@@ -236,7 +240,11 @@ class TwoHandGestureEngine:
             return "shaka"
         if self._left_pose == "volume_set" and all(feat.fingers):
             return "volume_set"
+        if self._left_pose == "fist" and not any(feat.fingers):
+            return "fist"
 
+        if not any(feat.fingers):
+            return "fist"
         if thumb and pinky and not index and not middle and not ring:
             return "shaka"
         if pi < thr and middle and ring and pinky:
@@ -259,6 +267,8 @@ class TwoHandGestureEngine:
         if assigned.left is None:
             ended = self._stop_app_switcher()
             self._left_pose = "idle"
+            self._fist_t0 = None
+            self._fist_fired = False
             return ended, {}, None
         if assigned.right is not None and self._forced_left_pose is None:
             left_feat = extract_features(assigned.left.landmarks_px, self._left_detector)
@@ -284,6 +294,9 @@ class TwoHandGestureEngine:
         forced = self._forced_left_pose is not None
         if pose != "volume_set":
             ended = self._stop_app_switcher()
+        if pose != "fist":
+            self._fist_t0 = None
+            self._fist_fired = False
         if pose == "ok":
             palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
             actions: list[SystemAction] = []
@@ -310,6 +323,17 @@ class TwoHandGestureEngine:
             if forced or (prev != "shaka" and self._edge_discrete("shaka", timestamp)):
                 return ended + [SystemAction(SystemActionType.LOCK_ALL_CONTROLS)], debug, feat
             return ended, debug, feat
+        if pose == "fist":
+            # Left closed fist was previously idle (right fist still pauses pointer).
+            # Hold ~1s continuously, then minimize once; keep holding does not re-fire.
+            actions: list[SystemAction] = []
+            if prev != "fist" or self._fist_t0 is None:
+                self._fist_t0 = timestamp
+                self._fist_fired = False
+            elif not self._fist_fired and (timestamp - self._fist_t0) >= _FIST_MINIMIZE_HOLD_S:
+                actions.append(SystemAction(SystemActionType.MINIMIZE_WINDOW))
+                self._fist_fired = True
+            return ended + actions, debug, feat
         if pose == "workspace":
             index_x = float(assigned.left.landmarks_px[8, 0])
             index_y = float(assigned.left.landmarks_px[8, 1])
