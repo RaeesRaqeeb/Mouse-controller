@@ -62,9 +62,12 @@ MODEL_URL = (
     "hand_landmarker/float16/latest/hand_landmarker.task"
 )
 MODEL_PATH = APP_DIR / "models" / "hand_landmarker.task"
-CAPTURE_SIZE = (1280, 720)
-DISPLAY_WIDTH = 960
+CAPTURE_SIZE = (640, 480)
+DISPLAY_WIDTH = 640
 TELEMETRY_EVERY_N_FRAMES = 3
+# Streamlit JPEG + st.image is expensive; keep gesture/OS work every frame.
+PREVIEW_EVERY_N_FRAMES = 2
+PREVIEW_JPEG_QUALITY = 65
 FALLBACK_SCREEN = (1920, 1080)
 OS_CONTROL_LOG = APP_DIR / "os-control.log"
 
@@ -634,7 +637,7 @@ def hud_frame(view: np.ndarray, out: GestureOutput) -> bytes:
     h = small.shape[0]
     cv2.rectangle(small, (HUD_BORDER, h - HUD_BORDER - 26), (small.shape[1] - HUD_BORDER, h - HUD_BORDER), (0, 0, 0), -1)
     _text(small, label, (HUD_BORDER + 8, h - HUD_BORDER - 8), 0.55, color, 2)
-    ok, jpeg = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+    ok, jpeg = cv2.imencode(".jpg", small, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY])
     return jpeg.tobytes() if ok else b""
 
 
@@ -1431,21 +1434,24 @@ def main() -> None:
                 fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
             st.session_state["fps"] = fps
 
-            view = render_frame(
-                frame,
-                out,
-                lm_px,
-                fps,
-                os_ctl.live,
-                assigned=assigned,
-                armed=gate_state.armed,
-                action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
-            )
-            ok_enc, jpeg = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-            if ok_enc:
-                show_image(frame_ph, jpeg.tobytes())
-            if hud_on and hud.running:
-                hud.send(hud_frame(view, out))
+            if frame_i % PREVIEW_EVERY_N_FRAMES == 0:
+                view = render_frame(
+                    frame,
+                    out,
+                    lm_px,
+                    fps,
+                    os_ctl.live,
+                    assigned=assigned,
+                    armed=gate_state.armed,
+                    action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
+                )
+                ok_enc, jpeg = cv2.imencode(
+                    ".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY]
+                )
+                if ok_enc:
+                    show_image(frame_ph, jpeg.tobytes())
+                if hud_on and hud.running:
+                    hud.send(hud_frame(view, out))
 
             if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
                 mic_ph.info(mic_banner(voice))
