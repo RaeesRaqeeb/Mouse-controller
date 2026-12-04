@@ -112,7 +112,7 @@ def indexes_form_x(left_lm: np.ndarray, right_lm: np.ndarray) -> bool:
     cos = float(np.dot(l_dir, r_dir) / (ln * rn))
     return cos < 0.35
 _DISCRETE_COOLDOWN_S = 0.60
-_FIST_MINIMIZE_HOLD_S = 2.0
+_FIST_MINIMIZE_HOLD_S = 1.0
 _POINTER_FREEZE_POSES = frozenset(
     {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
 )
@@ -325,7 +325,7 @@ class TwoHandGestureEngine:
             return ended, debug, feat
         if pose == "fist":
             # Left closed fist was previously idle (right fist still pauses pointer).
-            # Hold ~2s continuously, then minimize once; keep holding does not re-fire.
+            # Hold ~1s continuously, then minimize once; keep holding does not re-fire.
             actions: list[SystemAction] = []
             if prev != "fist" or self._fist_t0 is None:
                 self._fist_t0 = timestamp

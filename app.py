@@ -1090,7 +1090,7 @@ GESTURE_GUIDE = """
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
   <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
   <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
-  <div class="n">L</div><div class="a"><b>Left · closed fist held ~2 s</b><br>Minimize the focused window (Super+H)</div>
+  <div class="n">L</div><div class="a"><b>Left · closed fist held ~1 s</b><br>Minimize the focused window (Super+H)</div>
   <div class="n">L</div><div class="a"><b>Left · OK / circle then move left/right</b><br>Super opens Overview; swipe to change GNOME workspaces</div>
   <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, flick index</b><br>Switch tabs in the focused app (Ctrl+Tab)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand, move left/right</b><br>Switch applications (Cursor, browser, …)</div>

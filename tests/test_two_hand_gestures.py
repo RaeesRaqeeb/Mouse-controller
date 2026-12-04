@@ -273,19 +273,19 @@ def test_left_fist_short_hold_does_not_minimize():
     engine = TwoHandGestureEngine(SCREEN)
     hand = _pose_obs("left", "fist")
     engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    out = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.9, frame_size=FRAME)
+    out = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.9, frame_size=FRAME)
     assert SystemActionType.MINIMIZE_WINDOW not in [a.type for a in out.system_actions]
 
 
-def test_left_fist_held_two_seconds_minimizes_once():
+def test_left_fist_held_one_second_minimizes_once():
     engine = TwoHandGestureEngine(SCREEN)
     hand = _pose_obs("left", "fist")
     engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    mid = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.5, frame_size=FRAME)
+    mid = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.5, frame_size=FRAME)
     assert SystemActionType.MINIMIZE_WINDOW not in [a.type for a in mid.system_actions]
-    fired = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 2.0, frame_size=FRAME)
+    fired = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.0, frame_size=FRAME)
     assert [a.type for a in fired.system_actions] == [SystemActionType.MINIMIZE_WINDOW]
-    held = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 2.5, frame_size=FRAME)
+    held = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.5, frame_size=FRAME)
     assert SystemActionType.MINIMIZE_WINDOW not in [a.type for a in held.system_actions]
     assert held.debug_state.get("left_pose") == "fist"
 
@@ -295,11 +295,11 @@ def test_left_fist_can_minimize_again_after_release():
     fist = _pose_obs("left", "fist")
     open_hand = _pose_obs("left", "open")
     engine.process(AssignedHands(left=fist, right=None, rejected=[]), 0.0, frame_size=FRAME)
-    first = engine.process(AssignedHands(left=fist, right=None, rejected=[]), 2.0, frame_size=FRAME)
+    first = engine.process(AssignedHands(left=fist, right=None, rejected=[]), 1.0, frame_size=FRAME)
     assert SystemActionType.MINIMIZE_WINDOW in [a.type for a in first.system_actions]
-    engine.process(AssignedHands(left=open_hand, right=None, rejected=[]), 2.2, frame_size=FRAME)
-    engine.process(AssignedHands(left=fist, right=None, rejected=[]), 2.4, frame_size=FRAME)
-    second = engine.process(AssignedHands(left=fist, right=None, rejected=[]), 4.4, frame_size=FRAME)
+    engine.process(AssignedHands(left=open_hand, right=None, rejected=[]), 1.2, frame_size=FRAME)
+    engine.process(AssignedHands(left=fist, right=None, rejected=[]), 1.4, frame_size=FRAME)
+    second = engine.process(AssignedHands(left=fist, right=None, rejected=[]), 2.4, frame_size=FRAME)
     assert [a.type for a in second.system_actions] == [SystemActionType.MINIMIZE_WINDOW]
 
 
@@ -308,9 +308,9 @@ def test_forced_left_fist_uses_same_hold_timing():
     engine._debug_force_left_pose("fist")
     hand = _obs("left", 0.25, 0.40)
     engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.0)
-    early = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.0)
+    early = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 0.9)
     assert SystemActionType.MINIMIZE_WINDOW not in [a.type for a in early.system_actions]
-    late = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 2.0)
+    late = engine.process(AssignedHands(left=hand, right=None, rejected=[]), 1.0)
     assert [a.type for a in late.system_actions] == [SystemActionType.MINIMIZE_WINDOW]
 
 
