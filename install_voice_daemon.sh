@@ -31,6 +31,8 @@ RestartSec=5
 Environment=DISPLAY=${DISPLAY:-:0}
 Environment=XDG_RUNTIME_DIR=/run/user/$(id -u)
 Environment=WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+# Optional phone camera, e.g. Environment=AIR_MOUSE_CAMERA=http://192.168.1.20:8080/video
+# Environment=AIR_MOUSE_CAMERA=0
 
 [Install]
 WantedBy=default.target

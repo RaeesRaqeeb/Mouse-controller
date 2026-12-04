@@ -53,6 +53,51 @@ also elevated.
 On GNOME XWayland the app rewrites the mutter xauth cookie onto `:0` so python-xlib can connect.
 Click **Arm controls** or gestures stay visual-only (DISARMED).
 
+## Phone camera (Linux)
+
+Laptop webcam **index 0** stays the default. To use a phone instead, prefer a same-Wi‑Fi MJPEG/HTTP
+stream (simplest on this setup). Device-path mode still works if you already run DroidCam or
+scrcpy → v4l2loopback.
+
+### Streamlit
+
+1. Phone and PC on the **same Wi‑Fi** (avoid guest/client-isolation SSIDs).
+2. On **Android**, install **IP Webcam** (or DroidCam):
+   - IP Webcam → start the server → note the URL (often `http://192.168.x.x:8080`).
+   - Open `/video` for the MJPEG feed: `http://PHONE_IP:8080/video`.
+   - Use the rear or front camera in the phone app as you prefer.
+3. Run the app: `streamlit run app.py`
+4. Sidebar → **Camera source** → **Phone URL** → paste `http://PHONE_IP:8080/video`.
+5. Leave **Laptop webcam** selected (index 0) to go back to the built-in camera.
+
+**iOS (cheap path):** apps that expose an MJPEG/HTTP webcam URL (e.g. *IP Camera* / similar) work
+the same way — paste that URL under **Phone URL**. Continuity Camera / USB tethering is OS-specific
+and not required here.
+
+### Headless / voice daemon
+
+```bash
+# one-shot headless session
+AIR_MOUSE_CAMERA='http://PHONE_IP:8080/video' python headless_session.py
+# or
+python headless_session.py --camera 'http://PHONE_IP:8080/video'
+
+# voice daemon inherits the env when it starts the session
+export AIR_MOUSE_CAMERA='http://PHONE_IP:8080/video'
+python voice_daemon.py
+```
+
+For the systemd user service from `./install_voice_daemon.sh`, add the same variable under
+`[Service]`, then `systemctl --user daemon-reload && systemctl --user restart air-mouse-voice.service`.
+
+### Optional: phone as `/dev/videoN`
+
+If you already use **DroidCam** (creates a V4L2 device) or **scrcpy** + **v4l2loopback**:
+
+1. Confirm the node: `ls /dev/video*`
+2. Streamlit → **Camera source** → **Device path** → `/dev/video2` (example), **or**
+   `python headless_session.py --camera /dev/video2`
+
 ## Gestures
 
 | # | Hand pose | Action |
@@ -108,7 +153,7 @@ pinch only arms after the fingers have been clearly apart.
 ## Technical summary
 
 ```
-webcam ─► flip ─► MediaPipe Hands (2 hands) ─► RoleAssigner
+webcam / phone URL /dev/videoN ─► flip ─► MediaPipe Hands (2 hands) ─► RoleAssigner
         ─► TwoHandGestureEngine (palm-normalised poses, 1€, ROI→screen)
         ─► ControlGate ─► OSController / LinuxSystemRouter
 HUD/status use that same two-hand action stream (not the one-hand FSM).
@@ -145,6 +190,8 @@ HUD/status use that same two-hand action stream (not the one-hand FSM).
 | File | Purpose |
 |------|---------|
 | `app.py` | Streamlit UI, camera loop, MediaPipe wrapper, HUD, OS controller |
+| `camera_source.py` | Parse camera index / phone URL / `/dev/videoN` for UI and headless |
+| `headless_session.py` | Voice-daemon session; `--camera` / `AIR_MOUSE_CAMERA` |
 | `gestures.py` | Feature extraction, finger-state detector, gesture FSM (pure, testable) |
 | `filters.py` | `LowPassFilter`, `OneEuroFilter` |
 | `hud_window.py` | Floating always-on-top mini preview (separate process) |
