@@ -1,0 +1,55 @@
+# Gesture OS Control — calm light theme
+# Restrained slate + blue; no purple gradients, no cream/terracotta.
+
+[theme]
+base = "light"
+primaryColor = "#1D4E89"
+backgroundColor = "#F7F8FA"
+secondaryBackgroundColor = "#FFFFFF"
+codeBackgroundColor = "#EEF1F5"
+textColor = "#1A1D23"
+linkColor = "#1D4E89"
+borderColor = "#D8DEE6"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "6px"
+buttonRadius = "6px"
+font = "'Source Sans 3':https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap"
+headingFont = "'Source Sans 3':https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap"
+codeFont = "'IBM Plex Mono':https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+codeFontSize = "0.85rem"
+codeTextColor = "#1A1D23"
+baseFontSize = 15
+baseFontWeight = 400
+headingFontSizes = ["1.75rem", "1.35rem", "1.15rem", "1rem", "0.95rem", "0.85rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+linkUnderline = false
+paddingTop = "1.25rem"
+paddingBottom = "1.5rem"
+chartCategoricalColors = ["#1D4E89", "#3B6EA5", "#5B7C99", "#8B95A5", "#0F766E", "#B45309", "#B91C1C"]
+
+grayColor = "#5B6573"
+blueColor = "#1D4E89"
+greenColor = "#0F766E"
+redColor = "#B91C1C"
+yellowColor = "#A16207"
+orangeColor = "#C2410C"
+
+dataframeBorderColor = "#D8DEE6"
+dataframeHeaderBackgroundColor = "#EEF1F5"
+
+[theme.sidebar]
+backgroundColor = "#EEF1F5"
+secondaryBackgroundColor = "#FFFFFF"
+codeBackgroundColor = "#E4E9F0"
+textColor = "#1A1D23"
+borderColor = "#D0D7E0"
+primaryColor = "#1D4E89"
+dataframeHeaderBackgroundColor = "#E4E9F0"
+dataframeBorderColor = "#D0D7E0"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
