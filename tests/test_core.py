@@ -420,26 +420,29 @@ def test_roi_follows_hand_origin():
     assert (left[0] + left[2]) / 2 < (right[0] + right[2]) / 2 - 200
 
 
-def test_dual_rois_are_fixed_side_pads():
-    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual"))
-    left = e.left_roi(1280, 720)
-    right = e.right_roi(1280, 720)
-    assert left[2] <= right[0]  # left pad ends at or before right pad starts
-    assert (left[0] + left[2]) / 2 < 640
-    assert (right[0] + right[2]) / 2 > 640
-    # Fixed: hand origin must not move either pad.
-    assert e.left_roi(1280, 720, origin=(200, 500)) == left
-    assert e.right_roi(1280, 720, origin=(1000, 200)) == right
-    assert e.roi(1280, 720) == right  # mouse ROI is the right pad
+def test_dual_rois_follow_independent_hand_origins():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.28, roi_placement="dual"))
+    left = e.left_roi(1280, 720, origin=(300, 420))
+    right = e.right_roi(1280, 720, origin=(980, 300))
+    assert abs((left[0] + left[2]) / 2 - 300) < 3
+    assert abs((left[1] + left[3]) / 2 - 420) < 3
+    assert abs((right[0] + right[2]) / 2 - 980) < 3
+    assert abs((right[1] + right[3]) / 2 - 300) < 3
+    # Moving one origin must not move the other pad.
+    left2 = e.left_roi(1280, 720, origin=(360, 500))
+    assert (left2[0] + left2[2]) / 2 > (left[0] + left[2]) / 2 + 40
+    assert e.right_roi(1280, 720, origin=(980, 300)) == right
+    assert e.roi(1280, 720, origin=(980, 300)) == right
 
 
-def test_dual_map_to_screen_uses_right_pad_only():
-    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual"))
-    x0, y0, x1, y1 = e.right_roi(*FRAME)
+def test_dual_map_to_screen_uses_stable_mapping_roi():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.25, roi_placement="dual"))
+    # Absolute cursor maps through the stable mapping region, not the sticky overlay pad.
+    x0, y0, x1, y1 = e.mapping_roi(*FRAME)
     assert e.map_to_screen(x0, y0, *FRAME) == (0.0, 0.0)
     assert e.map_to_screen(x1, y1, *FRAME) == (SCREEN[0] - 1, SCREEN[1] - 1)
-    assert e.tip_in_box((x0 + x1) / 2, (y0 + y1) / 2, *FRAME)
-    assert not e.tip_in_box(200.0, 360.0, *FRAME)  # left side is not the mouse pad
+    sticky = e.right_roi(*FRAME, origin=(900, 400))
+    assert sticky != e.mapping_roi(*FRAME)
 
 
 # --------------------------------------------------------------------------- #

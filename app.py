@@ -1343,10 +1343,10 @@ def main() -> None:
                 st.write("No log yet — restart the app after this update.")
 
         st.subheader("Tuning")
-        margin = st.slider("Trackpad margin (%)", 8, 30, 16, 1)
+        margin = st.slider("Trackpad margin (%)", 10, 40, 28, 1)
         st.caption(
-            "Two fixed pads: right = mouse, left = system gestures. "
-            "Higher margin = smaller pads (less hand travel)."
+            "Two hand-sticky pads: RIGHT follows your right palm (mouse), "
+            "LEFT follows your left palm (system). Higher margin = smaller pads."
         )
         with st.expander("Filter and gesture thresholds"):
             min_cutoff = st.slider("1€ min cutoff", 0.1, 3.0, 0.8, 0.05)
@@ -1438,7 +1438,6 @@ def main() -> None:
     gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
-        roi_gap=0.06,
         roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),
@@ -1448,7 +1447,6 @@ def main() -> None:
     )
     gesture_engine.update_config(
         roi_margin=margin / 100.0,
-        roi_gap=0.06,
         roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),

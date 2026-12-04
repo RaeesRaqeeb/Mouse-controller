@@ -58,9 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     tracker = HandTracker()
     role_assigner = RoleAssigner()
     gesture_engine = TwoHandGestureEngine(os_ctl.screen_size)
-    gesture_engine.update_config(
-        roi_margin=0.16, roi_gap=0.06, roi_placement="dual", hold_time=2.5
-    )
+    gesture_engine.update_config(roi_margin=0.28, roi_placement="dual", hold_time=2.5)
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
     system_router = LinuxSystemRouter()

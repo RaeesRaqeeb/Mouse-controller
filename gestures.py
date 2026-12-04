@@ -139,8 +139,8 @@ class GestureConfig:
     scroll_sensitivity: float = 18.0   # lines / s at one palm-length past the deadzone (x2)
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored
     scroll_anchor_hold: float = 0.35   # s a broken peace sign keeps its scroll anchor
-    roi_margin: float = 0.22           # fraction of frame trimmed left/right (larger = less hand travel)
-    roi_gap: float = 0.06              # centre gap between dual left/right pads (fraction of frame width)
+    roi_margin: float = 0.22           # fraction of frame trimmed (larger = smaller sticky pad / less travel)
+    roi_gap: float = 0.06              # unused for dual sticky pads (kept for config compatibility)
     roi_bottom_pad: float = 0.05       # unused unless roi_placement is bottom
     roi_placement: str = "center"      # "center", "bottom", "hand", or "dual"
     box_tolerance: float = 0.06        # fraction of frame outside the box still tracked (edge pinning)
@@ -160,8 +160,6 @@ class GestureConfig:
             raise ValueError("roi_margin must be in [0, 0.5)")
         if not 0.0 <= self.roi_gap < 0.4:
             raise ValueError("roi_gap must be in [0, 0.4)")
-        if self.roi_placement == "dual" and (2.0 * self.roi_margin + self.roi_gap) >= 1.0:
-            raise ValueError("roi_margin and roi_gap leave no room for dual pads")
         if self.pinch_threshold <= 0:
             raise ValueError("pinch_threshold must be > 0")
         if self.pre_click_factor < self.release_factor:
@@ -352,14 +350,27 @@ class GestureEngine:
 
     def mapping_roi(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
         """Stable camera-to-screen region. Independent of a hand-following overlay."""
-        if self.config.roi_placement == "dual":
-            return self.right_roi(frame_w, frame_h)
         m = self.config.roi_margin
         return (int(frame_w * m), int(frame_h * m), int(frame_w * (1.0 - m)), int(frame_h * (1.0 - m)))
 
-    def _dual_vertical(self, frame_h: int) -> Tuple[int, int]:
+    def _hand_sticky_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None,
+    ) -> Tuple[int, int, int, int]:
+        """Box centred on ``origin`` (clamped). Empty when origin is missing."""
+        if origin is None:
+            return (0, 0, 0, 0)
         m = self.config.roi_margin
-        return int(frame_h * m), int(frame_h * (1.0 - m))
+        bw = max(int(frame_w * (1.0 - 2.0 * m)), 1)
+        bh = max(int(frame_h * (1.0 - 2.0 * m)), 1)
+        cx, cy = origin
+        hx = int(round(cx - bw / 2.0))
+        hy = int(round(cy - bh / 2.0))
+        hx = max(0, min(hx, frame_w - bw))
+        hy = max(0, min(hy, frame_h - bh))
+        return (hx, hy, hx + bw, hy + bh)
 
     def left_roi(
         self,
@@ -367,16 +378,8 @@ class GestureEngine:
         frame_h: int,
         origin: Tuple[float, float] | None = None,
     ) -> Tuple[int, int, int, int]:
-        """Fixed left-hand trackpad (user's left side of the mirrored frame)."""
-        del origin  # fixed pads never follow the hand
-        m = self.config.roi_margin
-        gap = self.config.roi_gap
-        y0, y1 = self._dual_vertical(frame_h)
-        x0 = int(frame_w * m)
-        x1 = int(frame_w * (0.5 - gap / 2.0))
-        if x1 <= x0:
-            x1 = x0 + 1
-        return (x0, y0, x1, y1)
+        """Left-hand trackpad — follows the left palm when ``origin`` is set."""
+        return self._hand_sticky_roi(frame_w, frame_h, origin)
 
     def right_roi(
         self,
@@ -384,16 +387,8 @@ class GestureEngine:
         frame_h: int,
         origin: Tuple[float, float] | None = None,
     ) -> Tuple[int, int, int, int]:
-        """Fixed right-hand trackpad (user's right side of the mirrored frame)."""
-        del origin  # fixed pads never follow the hand
-        m = self.config.roi_margin
-        gap = self.config.roi_gap
-        y0, y1 = self._dual_vertical(frame_h)
-        x0 = int(frame_w * (0.5 + gap / 2.0))
-        x1 = int(frame_w * (1.0 - m))
-        if x1 <= x0:
-            x1 = x0 + 1
-        return (x0, y0, x1, y1)
+        """Right-hand (mouse) trackpad — follows the right palm when ``origin`` is set."""
+        return self._hand_sticky_roi(frame_w, frame_h, origin)
 
     def roi(
         self,
@@ -407,14 +402,7 @@ class GestureEngine:
         x0 = int(frame_w * m)
         x1 = int(frame_w * (1.0 - m))
         if self.config.roi_placement == "hand" and origin is not None:
-            bw = max(int(frame_w * (1.0 - 2.0 * m)), 1)
-            bh = max(int(frame_h * (1.0 - 2.0 * m)), 1)
-            cx, cy = origin
-            hx = int(round(cx - bw / 2.0))
-            hy = int(round(cy - bh / 2.0))
-            hx = max(0, min(hx, frame_w - bw))
-            hy = max(0, min(hy, frame_h - bh))
-            return (hx, hy, hx + bw, hy + bh)
+            return self._hand_sticky_roi(frame_w, frame_h, origin)
         if self.config.roi_placement != "bottom":
             return (x0, int(frame_h * m), x1, int(frame_h * (1.0 - m)))
         box_h = max(int(frame_h * (1.0 - 2.0 * m)), 1)
@@ -452,9 +440,16 @@ class GestureEngine:
         """Inside the mouse ROI plus a small tolerance (so screen edges stay reachable)."""
         return self._point_in_roi(x, y, self.roi(frame_w, frame_h), frame_w, frame_h)
 
-    def tip_in_left_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
-        """Inside the left-hand trackpad plus tolerance (dual placement)."""
-        return self._point_in_roi(x, y, self.left_roi(frame_w, frame_h), frame_w, frame_h)
+    def tip_in_left_box(
+        self,
+        x: float,
+        y: float,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> bool:
+        """Inside the left-hand sticky trackpad plus tolerance (dual placement)."""
+        return self._point_in_roi(x, y, self.left_roi(frame_w, frame_h, origin=origin), frame_w, frame_h)
 
     def hand_cut_off(self, lm: np.ndarray, frame_w: int, frame_h: int) -> bool:
         """True when any landmark touches/leaves the camera frame (MediaPipe extrapolates those)."""

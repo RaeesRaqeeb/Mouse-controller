@@ -273,19 +273,7 @@ class TwoHandGestureEngine:
             self._fist_t0 = None
             self._fist_fired = False
             return ended, {}, None
-        if (
-            self.config.roi_placement == "dual"
-            and self._forced_left_pose is None
-        ):
-            frame_w, frame_h = int(frame_size[0]), int(frame_size[1])
-            palm_x, palm_y = self._palm_anchor(assigned.left.landmarks_px)
-            if not self._mapper.tip_in_left_box(palm_x, palm_y, frame_w, frame_h):
-                ended = self._stop_app_switcher()
-                self._left_pose = "idle"
-                self._fist_t0 = None
-                self._fist_fired = False
-                feat = extract_features(assigned.left.landmarks_px, self._left_detector)
-                return ended, {"left_pose": "out_of_left_pad"}, feat
+        # Dual sticky left pad follows the palm, so presence is enough (no fixed-side gate).
         if assigned.right is not None and self._forced_left_pose is None:
             left_feat = extract_features(assigned.left.landmarks_px, self._left_detector)
             right_feat = extract_features(assigned.right.landmarks_px, self._right_detector)
@@ -410,11 +398,12 @@ class TwoHandGestureEngine:
         lm = hand.landmarks_px
         palm = self._palm_anchor(lm)
         cut_off = self._mapper.hand_cut_off(lm, frame_w, frame_h)
-        if self.config.roi_placement == "hand":
+        # Hand / dual sticky pads follow the palm — stay "in box" unless cut off the frame.
+        if self.config.roi_placement in ("hand", "dual"):
             in_box = not cut_off
         else:
             in_box = self._mapper.tip_in_box(palm[0], palm[1], frame_w, frame_h) and not cut_off
-        # Dual/center: only advance the absolute cursor while inside the mouse pad.
+        # Only advance the absolute cursor while tracked inside the mouse pad.
         if not freeze and in_box:
             mx, my = self._mapper.map_to_screen(palm[0], palm[1], frame_w, frame_h)
             fx = self._fx(mx, timestamp)
@@ -459,11 +448,7 @@ class TwoHandGestureEngine:
         )
         cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h, freeze=freeze)
         roi = self._mapper.roi(frame_w, frame_h, origin=tip_px)
-        left_roi = (
-            self._mapper.left_roi(frame_w, frame_h)
-            if self.config.roi_placement == "dual"
-            else (0, 0, 0, 0)
-        )
+        left_roi = (0, 0, 0, 0)  # filled by process() when a left hand is present
 
         mouse: list[Action] = []
         if not in_box:
@@ -589,12 +574,19 @@ class TwoHandGestureEngine:
         left_actions, left_debug, left_feat = self._left_system_actions(
             assigned, timestamp, volume_unlocked, frame_size=frame_size
         )
-        roi = self._mapper.roi(*frame_size)
-        left_roi = (
-            self._mapper.left_roi(*frame_size)
-            if self.config.roi_placement == "dual"
-            else (0, 0, 0, 0)
+        frame_w, frame_h = int(frame_size[0]), int(frame_size[1])
+        left_origin = (
+            self._palm_anchor(assigned.left.landmarks_px) if assigned.left is not None else None
         )
+        right_origin = (
+            self._palm_anchor(assigned.right.landmarks_px) if assigned.right is not None else None
+        )
+        if self.config.roi_placement == "dual":
+            left_roi = self._mapper.left_roi(frame_w, frame_h, origin=left_origin)
+            roi = self._mapper.right_roi(frame_w, frame_h, origin=right_origin)
+        else:
+            left_roi = (0, 0, 0, 0)
+            roi = self._mapper.roi(frame_w, frame_h, origin=right_origin)
         events: list[GestureEvent] = []
         has_pointer = False
 
@@ -623,6 +615,9 @@ class TwoHandGestureEngine:
         if has_pointer and not self._had_pointer:
             events.append(GestureEvent.HAND_FOUND)
         self._had_pointer = has_pointer
+        # Sticky dual overlays use the palm origins computed above (not fixed side boxes).
+        merged_left = left_roi if self.config.roi_placement == "dual" else out.left_roi_px
+        merged_roi = roi if self.config.roi_placement == "dual" else out.roi_px
         if events:
             return TwoHandFrameOutput(
                 mouse_actions=out.mouse_actions,
@@ -632,11 +627,27 @@ class TwoHandGestureEngine:
                 cursor=out.cursor,
                 tip_px=out.tip_px,
                 in_box=out.in_box,
-                roi_px=out.roi_px,
-                left_roi_px=out.left_roi_px or left_roi,
+                roi_px=merged_roi,
+                left_roi_px=merged_left,
                 overlay_state=out.overlay_state,
                 indicator=out.indicator,
                 features=out.features,
                 events=events,
+            )
+        if self.config.roi_placement == "dual":
+            return TwoHandFrameOutput(
+                mouse_actions=out.mouse_actions,
+                system_actions=out.system_actions,
+                pointer_owner=out.pointer_owner,
+                debug_state=out.debug_state,
+                cursor=out.cursor,
+                tip_px=out.tip_px,
+                in_box=out.in_box,
+                roi_px=merged_roi,
+                left_roi_px=merged_left,
+                overlay_state=out.overlay_state,
+                indicator=out.indicator,
+                features=out.features,
+                events=out.events,
             )
         return out
