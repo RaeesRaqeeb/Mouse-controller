@@ -140,8 +140,9 @@ class GestureConfig:
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored
     scroll_anchor_hold: float = 0.35   # s a broken peace sign keeps its scroll anchor
     roi_margin: float = 0.22           # fraction of frame trimmed left/right (larger = less hand travel)
+    roi_gap: float = 0.06              # centre gap between dual left/right pads (fraction of frame width)
     roi_bottom_pad: float = 0.05       # unused unless roi_placement is bottom
-    roi_placement: str = "center"      # "center", "bottom", or "hand"
+    roi_placement: str = "center"      # "center", "bottom", "hand", or "dual"
     box_tolerance: float = 0.06        # fraction of frame outside the box still tracked (edge pinning)
     frame_edge_margin: float = 0.01    # landmarks closer than this to the frame edge = hand cut off
     out_of_box_drag_release: float = 0.5  # s outside the box before an active drag is dropped
@@ -157,6 +158,10 @@ class GestureConfig:
     def __post_init__(self) -> None:
         if not 0.0 <= self.roi_margin < 0.5:
             raise ValueError("roi_margin must be in [0, 0.5)")
+        if not 0.0 <= self.roi_gap < 0.4:
+            raise ValueError("roi_gap must be in [0, 0.4)")
+        if self.roi_placement == "dual" and (2.0 * self.roi_margin + self.roi_gap) >= 1.0:
+            raise ValueError("roi_margin and roi_gap leave no room for dual pads")
         if self.pinch_threshold <= 0:
             raise ValueError("pinch_threshold must be > 0")
         if self.pre_click_factor < self.release_factor:
@@ -178,6 +183,7 @@ class GestureOutput:
     scroll_rate: float = 0.0           # lines / s
     features: Optional[HandFeatures] = None
     roi_px: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    left_roi_px: Tuple[int, int, int, int] = (0, 0, 0, 0)
 
 # --------------------------------------------------------------------------- #
 # Geometry helpers
@@ -346,8 +352,48 @@ class GestureEngine:
 
     def mapping_roi(self, frame_w: int, frame_h: int) -> Tuple[int, int, int, int]:
         """Stable camera-to-screen region. Independent of a hand-following overlay."""
+        if self.config.roi_placement == "dual":
+            return self.right_roi(frame_w, frame_h)
         m = self.config.roi_margin
         return (int(frame_w * m), int(frame_h * m), int(frame_w * (1.0 - m)), int(frame_h * (1.0 - m)))
+
+    def _dual_vertical(self, frame_h: int) -> Tuple[int, int]:
+        m = self.config.roi_margin
+        return int(frame_h * m), int(frame_h * (1.0 - m))
+
+    def left_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> Tuple[int, int, int, int]:
+        """Fixed left-hand trackpad (user's left side of the mirrored frame)."""
+        del origin  # fixed pads never follow the hand
+        m = self.config.roi_margin
+        gap = self.config.roi_gap
+        y0, y1 = self._dual_vertical(frame_h)
+        x0 = int(frame_w * m)
+        x1 = int(frame_w * (0.5 - gap / 2.0))
+        if x1 <= x0:
+            x1 = x0 + 1
+        return (x0, y0, x1, y1)
+
+    def right_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> Tuple[int, int, int, int]:
+        """Fixed right-hand trackpad (user's right side of the mirrored frame)."""
+        del origin  # fixed pads never follow the hand
+        m = self.config.roi_margin
+        gap = self.config.roi_gap
+        y0, y1 = self._dual_vertical(frame_h)
+        x0 = int(frame_w * (0.5 + gap / 2.0))
+        x1 = int(frame_w * (1.0 - m))
+        if x1 <= x0:
+            x1 = x0 + 1
+        return (x0, y0, x1, y1)
 
     def roi(
         self,
@@ -355,6 +401,8 @@ class GestureEngine:
         frame_h: int,
         origin: Tuple[float, float] | None = None,
     ) -> Tuple[int, int, int, int]:
+        if self.config.roi_placement == "dual":
+            return self.right_roi(frame_w, frame_h, origin=origin)
         m = self.config.roi_margin
         x0 = int(frame_w * m)
         x1 = int(frame_w * (1.0 - m))
@@ -380,7 +428,7 @@ class GestureEngine:
 
     def map_to_screen(self, x: float, y: float, frame_w: int, frame_h: int) -> Tuple[float, float]:
         """Map a frame pixel inside the ROI onto absolute screen coordinates (clamped)."""
-        if self.config.roi_placement == "hand":
+        if self.config.roi_placement in ("hand", "dual"):
             x0, y0, x1, y1 = self.mapping_roi(frame_w, frame_h)
         else:
             x0, y0, x1, y1 = self.roi(frame_w, frame_h)
@@ -388,11 +436,25 @@ class GestureEngine:
         ny = min(max((y - y0) / max(y1 - y0, 1), 0.0), 1.0)
         return nx * (self.screen_w - 1), ny * (self.screen_h - 1)
 
-    def tip_in_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
-        """Inside the ROI plus a small tolerance (so screen edges stay reachable)."""
-        x0, y0, x1, y1 = self.roi(frame_w, frame_h)
+    def _point_in_roi(
+        self,
+        x: float,
+        y: float,
+        roi: Tuple[int, int, int, int],
+        frame_w: int,
+        frame_h: int,
+    ) -> bool:
+        x0, y0, x1, y1 = roi
         tx, ty = self.config.box_tolerance * frame_w, self.config.box_tolerance * frame_h
         return (x0 - tx) <= x <= (x1 + tx) and (y0 - ty) <= y <= (y1 + ty)
+
+    def tip_in_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
+        """Inside the mouse ROI plus a small tolerance (so screen edges stay reachable)."""
+        return self._point_in_roi(x, y, self.roi(frame_w, frame_h), frame_w, frame_h)
+
+    def tip_in_left_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
+        """Inside the left-hand trackpad plus tolerance (dual placement)."""
+        return self._point_in_roi(x, y, self.left_roi(frame_w, frame_h), frame_w, frame_h)
 
     def hand_cut_off(self, lm: np.ndarray, frame_w: int, frame_h: int) -> bool:
         """True when any landmark touches/leaves the camera frame (MediaPipe extrapolates those)."""

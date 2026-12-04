@@ -58,6 +58,7 @@ class TwoHandFrameOutput:
     tip_px: tuple[int, int] | None = None
     in_box: bool = False
     roi_px: tuple[int, int, int, int] = (0, 0, 0, 0)
+    left_roi_px: tuple[int, int, int, int] = (0, 0, 0, 0)
     overlay_state: FSMState = FSMState.NO_HAND
     indicator: str = "frozen"
     features: HandFeatures | None = None
@@ -74,6 +75,7 @@ class TwoHandFrameOutput:
             indicator=self.indicator,
             features=self.features,
             roi_px=self.roi_px,
+            left_roi_px=self.left_roi_px,
         )
 
 
@@ -262,6 +264,7 @@ class TwoHandGestureEngine:
         assigned: AssignedHands,
         timestamp: float,
         volume_unlocked: bool,
+        frame_size: tuple[int, int] = (1280, 720),
     ) -> tuple[list[SystemAction], dict[str, str], HandFeatures | None]:
         ended: list[SystemAction] = []
         if assigned.left is None:
@@ -270,6 +273,19 @@ class TwoHandGestureEngine:
             self._fist_t0 = None
             self._fist_fired = False
             return ended, {}, None
+        if (
+            self.config.roi_placement == "dual"
+            and self._forced_left_pose is None
+        ):
+            frame_w, frame_h = int(frame_size[0]), int(frame_size[1])
+            palm_x, palm_y = self._palm_anchor(assigned.left.landmarks_px)
+            if not self._mapper.tip_in_left_box(palm_x, palm_y, frame_w, frame_h):
+                ended = self._stop_app_switcher()
+                self._left_pose = "idle"
+                self._fist_t0 = None
+                self._fist_fired = False
+                feat = extract_features(assigned.left.landmarks_px, self._left_detector)
+                return ended, {"left_pose": "out_of_left_pad"}, feat
         if assigned.right is not None and self._forced_left_pose is None:
             left_feat = extract_features(assigned.left.landmarks_px, self._left_detector)
             right_feat = extract_features(assigned.right.landmarks_px, self._right_detector)
@@ -393,16 +409,17 @@ class TwoHandGestureEngine:
     ) -> tuple[int, int, tuple[int, int], bool]:
         lm = hand.landmarks_px
         palm = self._palm_anchor(lm)
-        if not freeze:
-            mx, my = self._mapper.map_to_screen(palm[0], palm[1], frame_w, frame_h)
-            fx = self._fx(mx, timestamp)
-            fy = self._fy(my, timestamp)
-            self._cursor = self._mapper._clamp(fx, fy)
         cut_off = self._mapper.hand_cut_off(lm, frame_w, frame_h)
         if self.config.roi_placement == "hand":
             in_box = not cut_off
         else:
             in_box = self._mapper.tip_in_box(palm[0], palm[1], frame_w, frame_h) and not cut_off
+        # Dual/center: only advance the absolute cursor while inside the mouse pad.
+        if not freeze and in_box:
+            mx, my = self._mapper.map_to_screen(palm[0], palm[1], frame_w, frame_h)
+            fx = self._fx(mx, timestamp)
+            fy = self._fy(my, timestamp)
+            self._cursor = self._mapper._clamp(fx, fy)
         return self._cursor, (int(round(palm[0])), int(round(palm[1]))), in_box
 
     def _scroll_amount(self, lm: np.ndarray, feat: HandFeatures, timestamp: float) -> float:
@@ -442,8 +459,39 @@ class TwoHandGestureEngine:
         )
         cursor, tip_px, in_box = self._map_pointer(hand, timestamp, frame_w, frame_h, freeze=freeze)
         roi = self._mapper.roi(frame_w, frame_h, origin=tip_px)
+        left_roi = (
+            self._mapper.left_roi(frame_w, frame_h)
+            if self.config.roi_placement == "dual"
+            else (0, 0, 0, 0)
+        )
 
         mouse: list[Action] = []
+        if not in_box:
+            # Leaving the right trackpad freezes the cursor; cancel an open drag.
+            mouse.extend(self.release())
+            self._pinch_entry = False
+            self._pinch_t0 = 0.0
+            self._right_click_held = False
+            self._middle_click_held = False
+            self._scroll_anchor = None
+            overlay = FSMState.OUT_OF_BOX
+            indicator = GestureEngine._indicator(overlay)
+            pose_debug = {"right_pose": pose} if use_right_poses else {"left_pointer": pose}
+            return TwoHandFrameOutput(
+                mouse_actions=mouse,
+                system_actions=left_actions,
+                pointer_owner=owner,
+                debug_state={**pose_debug, **left_debug},
+                cursor=cursor,
+                tip_px=tip_px,
+                in_box=False,
+                roi_px=roi,
+                left_roi_px=left_roi,
+                overlay_state=overlay,
+                indicator=indicator,
+                features=feat if use_right_poses else left_feat or feat,
+            )
+
         if use_right_poses and pose == "fist":
             mouse.extend(self.release())
         elif use_right_poses and pose in ("drag_start",):
@@ -513,8 +561,6 @@ class TwoHandGestureEngine:
             self._scroll_anchor = None
 
         overlay = _POSE_FSM.get(pose, FSMState.TRACKING)
-        if not in_box:
-            overlay = FSMState.OUT_OF_BOX
         indicator = GestureEngine._indicator(overlay)
         pose_debug = {"right_pose": pose} if use_right_poses else {"left_pointer": pose}
         return TwoHandFrameOutput(
@@ -526,6 +572,7 @@ class TwoHandGestureEngine:
             tip_px=tip_px,
             in_box=in_box,
             roi_px=roi,
+            left_roi_px=left_roi,
             overlay_state=overlay,
             indicator=indicator,
             features=feat if use_right_poses else left_feat or feat,
@@ -539,8 +586,15 @@ class TwoHandGestureEngine:
         frame_size: tuple[int, int] = (1280, 720),
         volume_unlocked: bool = False,
     ) -> TwoHandFrameOutput:
-        left_actions, left_debug, left_feat = self._left_system_actions(assigned, timestamp, volume_unlocked)
+        left_actions, left_debug, left_feat = self._left_system_actions(
+            assigned, timestamp, volume_unlocked, frame_size=frame_size
+        )
         roi = self._mapper.roi(*frame_size)
+        left_roi = (
+            self._mapper.left_roi(*frame_size)
+            if self.config.roi_placement == "dual"
+            else (0, 0, 0, 0)
+        )
         events: list[GestureEvent] = []
         has_pointer = False
 
@@ -558,6 +612,7 @@ class TwoHandGestureEngine:
                 debug_state=left_debug,
                 cursor=self._cursor,
                 roi_px=roi,
+                left_roi_px=left_roi,
                 overlay_state=overlay,
                 events=events,
                 features=left_feat,
@@ -578,6 +633,7 @@ class TwoHandGestureEngine:
                 tip_px=out.tip_px,
                 in_box=out.in_box,
                 roi_px=out.roi_px,
+                left_roi_px=out.left_roi_px or left_roi,
                 overlay_state=out.overlay_state,
                 indicator=out.indicator,
                 features=out.features,

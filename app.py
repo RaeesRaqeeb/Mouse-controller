@@ -919,18 +919,47 @@ def _text(img, txt, org, scale=0.6, color=(255, 255, 255), thick=1) -> None:
     cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
 
 
-def draw_roi(frame: np.ndarray, roi: Tuple[int, int, int, int], out_of_box: bool = False) -> None:
+def _draw_roi_box(
+    frame: np.ndarray,
+    roi: Tuple[int, int, int, int],
+    label: str,
+    color: Tuple[int, int, int],
+    thick: int = 1,
+) -> None:
     x0, y0, x1, y1 = roi
-    color = ORANGE if out_of_box else ROI_COLOR
-    dimmed = (frame * 0.55).astype(np.uint8)
-    dimmed[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
-    frame[:] = dimmed
-    cv2.rectangle(frame, (x0, y0), (x1, y1), color, 2 if out_of_box else 1, cv2.LINE_AA)
-    k = max(18, (x1 - x0) // 12)
+    if x1 <= x0 or y1 <= y0:
+        return
+    cv2.rectangle(frame, (x0, y0), (x1, y1), color, thick, cv2.LINE_AA)
+    k = max(14, (x1 - x0) // 12)
     for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
         cv2.line(frame, (cx, cy), (cx + dx * k, cy), color, 3, cv2.LINE_AA)
         cv2.line(frame, (cx, cy), (cx, cy + dy * k), color, 3, cv2.LINE_AA)
-    _text(frame, "ACTIVE TRACKPAD", (x0 + 8, y1 - 10), 0.5, color)
+    _text(frame, label, (x0 + 8, y1 - 10), 0.5, color)
+
+
+def draw_roi(
+    frame: np.ndarray,
+    roi: Tuple[int, int, int, int],
+    out_of_box: bool = False,
+    left_roi: Optional[Tuple[int, int, int, int]] = None,
+) -> None:
+    """Dim outside the trackpad(s). Dual mode draws LEFT + RIGHT fixed pads."""
+    dimmed = (frame * 0.55).astype(np.uint8)
+    pads: List[Tuple[int, int, int, int]] = []
+    if left_roi is not None and left_roi[2] > left_roi[0] and left_roi[3] > left_roi[1]:
+        pads.append(left_roi)
+    if roi[2] > roi[0] and roi[3] > roi[1]:
+        pads.append(roi)
+    for x0, y0, x1, y1 in pads:
+        dimmed[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
+    frame[:] = dimmed
+    if left_roi is not None and left_roi[2] > left_roi[0]:
+        _draw_roi_box(frame, left_roi, "LEFT TRACKPAD", (120, 200, 255), 1)
+        right_color = ORANGE if out_of_box else ROI_COLOR
+        _draw_roi_box(frame, roi, "RIGHT TRACKPAD", right_color, 2 if out_of_box else 1)
+    else:
+        color = ORANGE if out_of_box else ROI_COLOR
+        _draw_roi_box(frame, roi, "ACTIVE TRACKPAD", color, 2 if out_of_box else 1)
 
 
 def draw_skeleton(frame: np.ndarray, lm_px: np.ndarray, fingers: Optional[Tuple[bool, ...]]) -> None:
@@ -987,7 +1016,8 @@ def render_frame(
     action_log: Optional[List[str]] = None,
 ) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
-    draw_roi(frame, out.roi_px, out_of_box)
+    left_roi = out.left_roi_px if out.left_roi_px != (0, 0, 0, 0) else None
+    draw_roi(frame, out.roi_px, out_of_box, left_roi=left_roi)
     drawn = False
     if assigned is not None:
         for tag, hand in (("L", assigned.left), ("R", assigned.right)):
@@ -1171,7 +1201,7 @@ def telemetry_card(out: GestureOutput, cfg: GestureConfig, screen: Tuple[int, in
   {_bar(f.pinch_index if f else None, cfg.pinch_threshold)}
   <div class="am-row"><span>Middle–thumb pinch</span><span class="am-val">{pm}</span></div>
   {_bar(f.pinch_middle if f else None, cfg.pinch_threshold)}
-  <div class="am-row"><span>In trackpad box</span><span class="am-val" style="color:{in_box_col}">{'YES' if out.in_box else ('NO' if out.state != FSMState.NO_HAND else '—')}</span></div>
+  <div class="am-row"><span>In right trackpad</span><span class="am-val" style="color:{in_box_col}">{'YES' if out.in_box else ('NO' if out.state != FSMState.NO_HAND else '—')}</span></div>
   <div class="am-row"><span>Screen cursor</span><span class="am-val">({out.cursor[0]:4d}, {out.cursor[1]:4d})</span></div>
   <div class="am-row"><span>Resolution</span><span class="am-val">{screen[0]} × {screen[1]}</span></div>
   {scroll}
@@ -1313,8 +1343,11 @@ def main() -> None:
                 st.write("No log yet — restart the app after this update.")
 
         st.subheader("Tuning")
-        margin = st.slider("Trackpad margin (%)", 10, 45, 32, 1)
-        st.caption("Higher margin = smaller box that follows your hand.")
+        margin = st.slider("Trackpad margin (%)", 8, 30, 16, 1)
+        st.caption(
+            "Two fixed pads: right = mouse, left = system gestures. "
+            "Higher margin = smaller pads (less hand travel)."
+        )
         with st.expander("Filter and gesture thresholds"):
             min_cutoff = st.slider("1€ min cutoff", 0.1, 3.0, 0.8, 0.05)
             beta = st.slider("1€ beta", 0.0, 0.10, 0.020, 0.001, format="%.3f")
@@ -1405,7 +1438,8 @@ def main() -> None:
     gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="hand",
+        roi_gap=0.06,
+        roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
@@ -1414,7 +1448,8 @@ def main() -> None:
     )
     gesture_engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="hand",
+        roi_gap=0.06,
+        roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),

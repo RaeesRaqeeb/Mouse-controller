@@ -90,6 +90,81 @@ def test_roi_box_follows_the_right_hand():
     assert abs((ry0 + ry1) / 2 - 0.55 * FRAME[1]) < 40
 
 
+def test_dual_rois_fixed_and_side_assigned():
+    from gestures import GestureConfig
+
+    cfg = GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual")
+    engine = TwoHandGestureEngine(SCREEN, cfg)
+    a = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(920.0, 360.0)), rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    b = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(1050.0, 280.0)), rejected=[]),
+        0.1,
+        frame_size=FRAME,
+    )
+    assert a.roi_px == b.roi_px
+    assert a.left_roi_px == b.left_roi_px
+    assert (a.left_roi_px[0] + a.left_roi_px[2]) / 2 < 640
+    assert (a.roi_px[0] + a.roi_px[2]) / 2 > 640
+    assert a.left_roi_px[2] <= a.roi_px[0]
+
+
+def test_dual_right_hand_in_right_pad_moves_cursor():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(
+        SCREEN, GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual")
+    )
+    out = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(920.0, 360.0)), rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    assert out.in_box
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+
+
+def test_dual_right_hand_in_left_pad_freezes_cursor():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(
+        SCREEN, GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual")
+    )
+    engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(920.0, 360.0)), rejected=[]),
+        0.0,
+        frame_size=FRAME,
+    )
+    frozen = engine._cursor
+    out = engine.process(
+        AssignedHands(left=None, right=_pose_obs("right", "open", center=(320.0, 360.0)), rejected=[]),
+        0.1,
+        frame_size=FRAME,
+    )
+    assert not out.in_box
+    assert not any(a.type == ActionType.MOVE for a in out.mouse_actions)
+    assert out.cursor == frozen
+
+
+def test_dual_leaving_left_pad_does_not_kill_mouse():
+    from gestures import GestureConfig
+
+    engine = TwoHandGestureEngine(
+        SCREEN, GestureConfig(roi_margin=0.18, roi_gap=0.06, roi_placement="dual")
+    )
+    # Right stays in right pad; left wanders out of left pad.
+    right = _pose_obs("right", "open", center=(920.0, 360.0))
+    left_in = _pose_obs("left", "open", center=(320.0, 360.0))
+    left_out = _pose_obs("left", "open", center=(700.0, 180.0))
+    engine.process(AssignedHands(left=left_in, right=right, rejected=[]), 0.0, frame_size=FRAME)
+    out = engine.process(AssignedHands(left=left_out, right=right, rejected=[]), 0.1, frame_size=FRAME)
+    assert out.in_box
+    assert any(a.type == ActionType.MOVE for a in out.mouse_actions)
+
+
 def test_quick_index_thumb_pinch_is_left_click_not_drag():
     engine = TwoHandGestureEngine(SCREEN)
     pinch = AssignedHands(left=None, right=_pose_obs("right", "pinch"), rejected=[])
