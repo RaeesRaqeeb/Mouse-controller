@@ -42,9 +42,17 @@ def _write_pid() -> None:
 def _start_session() -> subprocess.Popen:
     env = os.environ.copy()
     env.setdefault("DISPLAY", ":0")
+    # Optional phone/webcam override for the headless session:
+    #   AIR_MOUSE_CAMERA=http://PHONE_IP:8080/video
+    #   AIR_MOUSE_CAMERA=/dev/video2
+    #   AIR_MOUSE_CAMERA=0
     python = sys.executable
+    cmd = [python, str(ROOT / "headless_session.py")]
+    camera = env.get("AIR_MOUSE_CAMERA")
+    if camera and camera.strip():
+        cmd.extend(["--camera", camera.strip()])
     return subprocess.Popen(
-        [python, str(ROOT / "headless_session.py")],
+        cmd,
         cwd=str(ROOT),
         env=env,
         stdout=subprocess.DEVNULL,

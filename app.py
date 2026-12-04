@@ -2,12 +2,12 @@
 Air Mouse · Gesture HCI — Streamlit front-end and live CV pipeline.
 
 Pipeline per frame:
-    webcam -> horizontal flip -> MediaPipe Hands (up to 2 hands)
+    camera (index / phone URL / /dev/videoN) -> horizontal flip -> MediaPipe Hands (up to 2 hands)
            -> RoleAssigner -> TwoHandGestureEngine (palm-normalised poses + ROI map)
            -> ControlGate -> OSController / LinuxSystemRouter
            -> HUD overlay follows the same two-hand action stream
 
-Run:  streamlit run app.py
+    Run:  streamlit run app.py
 """
 
 from __future__ import annotations
@@ -38,6 +38,12 @@ import cv2  # noqa: E402
 import numpy as np
 import streamlit as st
 
+from camera_source import (
+    CameraSource,
+    format_camera_source,
+    is_network_source,
+    parse_camera_source,
+)
 from control_gate import ControlGate, VoiceCommand
 from gestures import (
     FINGER_NAMES,
@@ -779,8 +785,13 @@ class HandTracker:
 CAMERA_OPEN_TIMEOUT_S = 8.0
 
 
-def open_camera_checked(index: int, timeout: float = CAMERA_OPEN_TIMEOUT_S) -> Tuple[Optional[cv2.VideoCapture], str]:
+def open_camera_checked(
+    source: CameraSource,
+    timeout: float = CAMERA_OPEN_TIMEOUT_S,
+) -> Tuple[Optional[cv2.VideoCapture], str]:
     """Open the camera and read one frame on a helper thread, with a timeout.
+
+    ``source`` may be a device index, ``/dev/videoN``, or an MJPEG/HTTP/RTSP URL.
 
     Returns (capture, "") on success or (None, reason) on failure, so a camera
     that is blocked by permissions can never freeze the UI.
@@ -791,7 +802,7 @@ def open_camera_checked(index: int, timeout: float = CAMERA_OPEN_TIMEOUT_S) -> T
     def worker() -> None:
         cap = None
         try:
-            cap = open_camera(index)
+            cap = open_camera(source)
             if abandoned.is_set():
                 cap.release()
                 return
@@ -799,7 +810,9 @@ def open_camera_checked(index: int, timeout: float = CAMERA_OPEN_TIMEOUT_S) -> T
                 cap.release()
                 result["error"] = "not_opened"
                 return
-            for _ in range(25):
+            # Network streams can take longer for the first decoded frame.
+            attempts = 50 if is_network_source(source) else 25
+            for _ in range(attempts):
                 if abandoned.is_set():
                     cap.release()
                     return
@@ -842,8 +855,38 @@ CAMERA_HELP_MAC = (
     "4. Also make sure no other app (FaceTime, Zoom, Photo Booth…) is using the camera."
 )
 
+CAMERA_HELP_PHONE = (
+    "Phone stream tips: phone and PC on the same Wi‑Fi, start the phone app's video server, "
+    "paste the MJPEG URL (often `http://PHONE_IP:8080/video`), and allow the app through any "
+    "phone firewall prompt. Laptop webcam remains index **0**."
+)
 
-def open_camera(index: int) -> cv2.VideoCapture:
+
+def open_camera(source: CameraSource) -> cv2.VideoCapture:
+    """Open a local webcam index/path or a network phone camera URL."""
+    if is_network_source(source):
+        cap = cv2.VideoCapture(str(source), cv2.CAP_FFMPEG)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(str(source))
+        # Prefer the freshest frame; width/height are often ignored on MJPEG URLs.
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+        return cap
+
+    if isinstance(source, str):
+        # Non-network path such as an explicit device node OpenCV accepts as a string.
+        cap = cv2.VideoCapture(source)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAPTURE_SIZE[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAPTURE_SIZE[1])
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            return cap
+        # Fall through if the path was actually "/dev/videoN" style that parse already
+        # normalised to an int — callers should pass ints for those.
+
+    index = int(source)
     cap = None
     if sys.platform == "darwin":
         cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
@@ -860,6 +903,7 @@ def open_camera(index: int) -> cv2.VideoCapture:
 def release_camera() -> None:
     cap = st.session_state.pop("cap", None)
     st.session_state.pop("cap_index", None)
+    st.session_state.pop("cap_source", None)
     if cap is not None:
         try:
             cap.release()
@@ -1246,8 +1290,67 @@ def main() -> None:
         if hud_on and hud.error:
             st.caption(f"⚠️ Mini HUD could not start: {hud.error}")
 
+        st.markdown("### Camera source")
+        cam_mode = st.segmented_control(
+            "Camera source",
+            options=["Laptop webcam", "Phone URL", "Device path"],
+            default="Laptop webcam",
+            key="camera_source_mode",
+            label_visibility="collapsed",
+        )
+        if cam_mode is None:
+            cam_mode = "Laptop webcam"
+        cam_source: CameraSource = 0
+        cam_source_error: Optional[str] = None
+        if cam_mode == "Laptop webcam":
+            cam_index = int(
+                st.number_input(
+                    "Webcam index",
+                    min_value=0,
+                    max_value=8,
+                    value=0,
+                    step=1,
+                    key="camera_index_input",
+                    help="Default laptop camera is 0. Raise only if you have multiple webcams.",
+                )
+            )
+            cam_source = cam_index
+            st.caption("Default: laptop webcam at index 0.")
+        elif cam_mode == "Phone URL":
+            cam_url = st.text_input(
+                "Phone stream URL",
+                value="http://192.168.1.20:8080/video",
+                key="camera_url_input",
+                help="IP Webcam / DroidCam MJPEG URL, e.g. http://PHONE_IP:8080/video",
+                placeholder="http://192.168.1.20:8080/video",
+            )
+            try:
+                parsed = parse_camera_source(cam_url)
+                if not is_network_source(parsed):
+                    raise ValueError("enter an http(s) or rtsp URL")
+                cam_source = parsed
+            except ValueError as exc:
+                cam_source_error = str(exc)
+                st.warning(f"Invalid phone URL: {exc}")
+            st.caption(CAMERA_HELP_PHONE)
+        else:
+            cam_device = st.text_input(
+                "Device path or index",
+                value="/dev/video0",
+                key="camera_device_input",
+                help="Use /dev/videoN after DroidCam/scrcpy+v4l2loopback, or a numeric index.",
+            )
+            try:
+                cam_source = parse_camera_source(cam_device)
+            except ValueError as exc:
+                cam_source_error = str(exc)
+                st.warning(f"Invalid device: {exc}")
+            st.caption("For virtual cameras from DroidCam or scrcpy → v4l2loopback.")
+
         with st.expander("Advanced"):
-            cam_index = int(st.number_input("Camera index", min_value=0, max_value=8, value=0, step=1))
+            st.caption(
+                f"Active source: `{format_camera_source(cam_source) if cam_source_error is None else '—'}`"
+            )
             st.caption(f"Python {platform.python_version()} · {platform.system()} {platform.machine()}")
 
     want_live = bool(os_enabled or st.session_state.get("voice_live"))
@@ -1332,26 +1435,38 @@ def main() -> None:
         return
     tele_ph.markdown(telemetry_card(idle_out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend), unsafe_allow_html=True)
 
-    # camera
-    if st.session_state.get("cap_index") != cam_index:
+    # camera (index, /dev/videoN, or phone MJPEG/HTTP URL)
+    if cam_source_error is not None:
+        release_camera()
+        frame_ph.error(f"Fix the camera source setting: {cam_source_error}")
+        return
+
+    if st.session_state.get("cap_source") != cam_source:
         release_camera()
     cap = st.session_state.get("cap")
+    source_label = format_camera_source(cam_source)
     if cap is None or not cap.isOpened():
-        with st.spinner(f"Opening camera #{cam_index}…"):
-            cap, reason = open_camera_checked(cam_index)
+        with st.spinner(f"Opening camera {source_label}…"):
+            open_timeout = 12.0 if is_network_source(cam_source) else CAMERA_OPEN_TIMEOUT_S
+            cap, reason = open_camera_checked(cam_source, timeout=open_timeout)
         if cap is None:
-            if sys.platform == "darwin":
-                frame_ph.error(f"Could not read from camera #{cam_index} ({reason}).\n\n{CAMERA_HELP_MAC}")
+            if is_network_source(cam_source):
+                frame_ph.error(
+                    f"Could not read phone stream `{source_label}` ({reason}).\n\n{CAMERA_HELP_PHONE}"
+                )
+            elif sys.platform == "darwin":
+                frame_ph.error(f"Could not read from camera {source_label} ({reason}).\n\n{CAMERA_HELP_MAC}")
             else:
                 frame_ph.error(
-                    f"Could not read from camera #{cam_index} ({reason}). "
+                    f"Could not read from camera {source_label} ({reason}). "
                     "Stop every other `streamlit run app.py` (Ctrl+C in that terminal) — "
                     "a leftover process often still holds `/dev/video0`. "
-                    "Then retry, or pick another index under *Advanced*."
+                    "Then retry, or switch Camera source / Device path."
                 )
             return
         st.session_state["cap"] = cap
-        st.session_state["cap_index"] = cam_index
+        st.session_state["cap_source"] = cam_source
+        st.session_state["cap_index"] = cam_source if isinstance(cam_source, int) else source_label
 
     if hud_on:
         hud.start()

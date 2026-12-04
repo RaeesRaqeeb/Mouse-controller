@@ -5,6 +5,7 @@ Started by ``voice_daemon.py`` on wake. Keeps Streamlit ``app.py`` for UI tests.
 
 from __future__ import annotations
 
+import argparse
 import signal
 import sys
 import time
@@ -12,13 +13,46 @@ import time
 import cv2
 
 from app import HandTracker, OSController, open_camera_checked
+from camera_source import (
+    camera_source_from_env,
+    format_camera_source,
+    is_network_source,
+    parse_camera_source,
+)
 from control_gate import ControlGate, VoiceCommand
 from linux_system_router import LinuxSystemRouter
 from multi_hand import RoleAssigner
 from two_hand_gestures import TwoHandGestureEngine
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Headless gesture OS control session")
+    parser.add_argument(
+        "--camera",
+        default=None,
+        help=(
+            "Camera source: index (default 0), /dev/videoN, or phone MJPEG/HTTP/RTSP URL. "
+            "Overrides AIR_MOUSE_CAMERA when set."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if args.camera is not None:
+        try:
+            cam_source = parse_camera_source(args.camera)
+        except ValueError as exc:
+            print(f"headless camera failed: {exc}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            cam_source = camera_source_from_env()
+        except ValueError as exc:
+            print(f"headless camera failed: {exc}", file=sys.stderr)
+            return 2
+
     os_ctl = OSController()
     os_ctl.enabled = True
     tracker = HandTracker()
@@ -28,9 +62,13 @@ def main() -> int:
     gate = ControlGate()
     gate.handle_voice(VoiceCommand.VOICE_ACTIVATE)
     system_router = LinuxSystemRouter()
-    cap, err = open_camera_checked(0)
+    open_timeout = 12.0 if is_network_source(cam_source) else 8.0
+    cap, err = open_camera_checked(cam_source, timeout=open_timeout)
     if cap is None:
-        print(f"headless camera failed: {err}", file=sys.stderr)
+        print(
+            f"headless camera failed ({format_camera_source(cam_source)}): {err}",
+            file=sys.stderr,
+        )
         return 1
 
     stop = False
@@ -41,7 +79,10 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    print("headless session armed", flush=True)
+    print(
+        f"headless session armed camera={format_camera_source(cam_source)}",
+        flush=True,
+    )
     try:
         while not stop:
             ok, frame = cap.read()
