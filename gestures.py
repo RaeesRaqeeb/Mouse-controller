@@ -98,6 +98,7 @@ class FSMState(str, Enum):
 class ActionType(str, Enum):
     MOVE = "move"
     CLICK = "click"
+    DOUBLE_CLICK = "double_click"
     MOUSE_DOWN = "mouse_down"
     MOUSE_UP = "mouse_up"
     RIGHT_CLICK = "right_click"
@@ -135,13 +136,15 @@ class GestureConfig:
     pre_click_factor: float = 1.25     # pre-pinch velocity deadband
     release_factor: float = 1.15       # hysteresis for releasing a pinch
     hold_time: float = 2.50            # s, pinch hold that becomes a drag
+    double_click_gap: float = 0.35     # s, max gap between two quick pinches for double-click
     right_click_cooldown: float = 0.60  # s
     scroll_sensitivity: float = 18.0   # lines / s at one palm-length past the deadzone (x2)
     scroll_deadzone: float = 0.12      # palm-lengths of vertical displacement ignored
     scroll_anchor_hold: float = 0.35   # s a broken peace sign keeps its scroll anchor
-    roi_margin: float = 0.22           # fraction of frame trimmed left/right (larger = less hand travel)
+    roi_margin: float = 0.22           # fraction of frame trimmed (larger = smaller sticky pad / less travel)
+    roi_gap: float = 0.06              # unused for dual sticky pads (kept for config compatibility)
     roi_bottom_pad: float = 0.05       # unused unless roi_placement is bottom
-    roi_placement: str = "center"      # "center", "bottom", or "hand"
+    roi_placement: str = "center"      # "center", "bottom", "hand", or "dual"
     box_tolerance: float = 0.06        # fraction of frame outside the box still tracked (edge pinning)
     frame_edge_margin: float = 0.01    # landmarks closer than this to the frame edge = hand cut off
     out_of_box_drag_release: float = 0.5  # s outside the box before an active drag is dropped
@@ -157,6 +160,8 @@ class GestureConfig:
     def __post_init__(self) -> None:
         if not 0.0 <= self.roi_margin < 0.5:
             raise ValueError("roi_margin must be in [0, 0.5)")
+        if not 0.0 <= self.roi_gap < 0.4:
+            raise ValueError("roi_gap must be in [0, 0.4)")
         if self.pinch_threshold <= 0:
             raise ValueError("pinch_threshold must be > 0")
         if self.pre_click_factor < self.release_factor:
@@ -178,6 +183,7 @@ class GestureOutput:
     scroll_rate: float = 0.0           # lines / s
     features: Optional[HandFeatures] = None
     roi_px: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    left_roi_px: Tuple[int, int, int, int] = (0, 0, 0, 0)
 
 # --------------------------------------------------------------------------- #
 # Geometry helpers
@@ -349,24 +355,56 @@ class GestureEngine:
         m = self.config.roi_margin
         return (int(frame_w * m), int(frame_h * m), int(frame_w * (1.0 - m)), int(frame_h * (1.0 - m)))
 
+    def _hand_sticky_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None,
+    ) -> Tuple[int, int, int, int]:
+        """Box centred on ``origin`` (clamped). Empty when origin is missing."""
+        if origin is None:
+            return (0, 0, 0, 0)
+        m = self.config.roi_margin
+        bw = max(int(frame_w * (1.0 - 2.0 * m)), 1)
+        bh = max(int(frame_h * (1.0 - 2.0 * m)), 1)
+        cx, cy = origin
+        hx = int(round(cx - bw / 2.0))
+        hy = int(round(cy - bh / 2.0))
+        hx = max(0, min(hx, frame_w - bw))
+        hy = max(0, min(hy, frame_h - bh))
+        return (hx, hy, hx + bw, hy + bh)
+
+    def left_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> Tuple[int, int, int, int]:
+        """Left-hand trackpad — follows the left palm when ``origin`` is set."""
+        return self._hand_sticky_roi(frame_w, frame_h, origin)
+
+    def right_roi(
+        self,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> Tuple[int, int, int, int]:
+        """Right-hand (mouse) trackpad — follows the right palm when ``origin`` is set."""
+        return self._hand_sticky_roi(frame_w, frame_h, origin)
+
     def roi(
         self,
         frame_w: int,
         frame_h: int,
         origin: Tuple[float, float] | None = None,
     ) -> Tuple[int, int, int, int]:
+        if self.config.roi_placement == "dual":
+            return self.right_roi(frame_w, frame_h, origin=origin)
         m = self.config.roi_margin
         x0 = int(frame_w * m)
         x1 = int(frame_w * (1.0 - m))
         if self.config.roi_placement == "hand" and origin is not None:
-            bw = max(int(frame_w * (1.0 - 2.0 * m)), 1)
-            bh = max(int(frame_h * (1.0 - 2.0 * m)), 1)
-            cx, cy = origin
-            hx = int(round(cx - bw / 2.0))
-            hy = int(round(cy - bh / 2.0))
-            hx = max(0, min(hx, frame_w - bw))
-            hy = max(0, min(hy, frame_h - bh))
-            return (hx, hy, hx + bw, hy + bh)
+            return self._hand_sticky_roi(frame_w, frame_h, origin)
         if self.config.roi_placement != "bottom":
             return (x0, int(frame_h * m), x1, int(frame_h * (1.0 - m)))
         box_h = max(int(frame_h * (1.0 - 2.0 * m)), 1)
@@ -380,7 +418,7 @@ class GestureEngine:
 
     def map_to_screen(self, x: float, y: float, frame_w: int, frame_h: int) -> Tuple[float, float]:
         """Map a frame pixel inside the ROI onto absolute screen coordinates (clamped)."""
-        if self.config.roi_placement == "hand":
+        if self.config.roi_placement in ("hand", "dual"):
             x0, y0, x1, y1 = self.mapping_roi(frame_w, frame_h)
         else:
             x0, y0, x1, y1 = self.roi(frame_w, frame_h)
@@ -388,11 +426,32 @@ class GestureEngine:
         ny = min(max((y - y0) / max(y1 - y0, 1), 0.0), 1.0)
         return nx * (self.screen_w - 1), ny * (self.screen_h - 1)
 
-    def tip_in_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
-        """Inside the ROI plus a small tolerance (so screen edges stay reachable)."""
-        x0, y0, x1, y1 = self.roi(frame_w, frame_h)
+    def _point_in_roi(
+        self,
+        x: float,
+        y: float,
+        roi: Tuple[int, int, int, int],
+        frame_w: int,
+        frame_h: int,
+    ) -> bool:
+        x0, y0, x1, y1 = roi
         tx, ty = self.config.box_tolerance * frame_w, self.config.box_tolerance * frame_h
         return (x0 - tx) <= x <= (x1 + tx) and (y0 - ty) <= y <= (y1 + ty)
+
+    def tip_in_box(self, x: float, y: float, frame_w: int, frame_h: int) -> bool:
+        """Inside the mouse ROI plus a small tolerance (so screen edges stay reachable)."""
+        return self._point_in_roi(x, y, self.roi(frame_w, frame_h), frame_w, frame_h)
+
+    def tip_in_left_box(
+        self,
+        x: float,
+        y: float,
+        frame_w: int,
+        frame_h: int,
+        origin: Tuple[float, float] | None = None,
+    ) -> bool:
+        """Inside the left-hand sticky trackpad plus tolerance (dual placement)."""
+        return self._point_in_roi(x, y, self.left_roi(frame_w, frame_h, origin=origin), frame_w, frame_h)
 
     def hand_cut_off(self, lm: np.ndarray, frame_w: int, frame_h: int) -> bool:
         """True when any landmark touches/leaves the camera frame (MediaPipe extrapolates those)."""

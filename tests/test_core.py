@@ -420,6 +420,31 @@ def test_roi_follows_hand_origin():
     assert (left[0] + left[2]) / 2 < (right[0] + right[2]) / 2 - 200
 
 
+def test_dual_rois_follow_independent_hand_origins():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.28, roi_placement="dual"))
+    left = e.left_roi(1280, 720, origin=(300, 420))
+    right = e.right_roi(1280, 720, origin=(980, 300))
+    assert abs((left[0] + left[2]) / 2 - 300) < 3
+    assert abs((left[1] + left[3]) / 2 - 420) < 3
+    assert abs((right[0] + right[2]) / 2 - 980) < 3
+    assert abs((right[1] + right[3]) / 2 - 300) < 3
+    # Moving one origin must not move the other pad.
+    left2 = e.left_roi(1280, 720, origin=(360, 500))
+    assert (left2[0] + left2[2]) / 2 > (left[0] + left[2]) / 2 + 40
+    assert e.right_roi(1280, 720, origin=(980, 300)) == right
+    assert e.roi(1280, 720, origin=(980, 300)) == right
+
+
+def test_dual_map_to_screen_uses_stable_mapping_roi():
+    e = GestureEngine(SCREEN, GestureConfig(roi_margin=0.25, roi_placement="dual"))
+    # Absolute cursor maps through the stable mapping region, not the sticky overlay pad.
+    x0, y0, x1, y1 = e.mapping_roi(*FRAME)
+    assert e.map_to_screen(x0, y0, *FRAME) == (0.0, 0.0)
+    assert e.map_to_screen(x1, y1, *FRAME) == (SCREEN[0] - 1, SCREEN[1] - 1)
+    sticky = e.right_roi(*FRAME, origin=(900, 400))
+    assert sticky != e.mapping_roi(*FRAME)
+
+
 # --------------------------------------------------------------------------- #
 # Leaving the Active Trackpad box
 # --------------------------------------------------------------------------- #

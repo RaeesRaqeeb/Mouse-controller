@@ -154,18 +154,18 @@ ROI_COLOR = (255, 210, 60)
 ORANGE = (60, 146, 251)
 INDICATOR_BGR = {"tracking": MAGENTA, "pre_click": AMBER, "active": RED, "out": ORANGE, "frozen": GREY}
 
-# Hex colours for the HTML telemetry
+# Hex colours for the HTML status panel (calm, non-neon)
 STATE_HEX = {
-    FSMState.NO_HAND: "#64748b",
-    FSMState.OUT_OF_BOX: "#fb923c",
-    FSMState.IDLE: "#94a3b8",
-    FSMState.TRACKING: "#ff3df5",
-    FSMState.PRE_CLICK: "#ffbf00",
-    FSMState.PINCH: "#ff4d4d",
-    FSMState.DRAGGING: "#ff4d4d",
-    FSMState.RIGHT_CLICK: "#ff7a45",
-    FSMState.SCROLLING: "#38bdf8",
-    FSMState.CLUTCH: "#34d399",
+    FSMState.NO_HAND: "#5B6573",
+    FSMState.OUT_OF_BOX: "#C2410C",
+    FSMState.IDLE: "#8B95A5",
+    FSMState.TRACKING: "#1D4E89",
+    FSMState.PRE_CLICK: "#A16207",
+    FSMState.PINCH: "#B91C1C",
+    FSMState.DRAGGING: "#B91C1C",
+    FSMState.RIGHT_CLICK: "#C2410C",
+    FSMState.SCROLLING: "#0F766E",
+    FSMState.CLUTCH: "#0F766E",
 }
 
 
@@ -410,6 +410,18 @@ class OSController:
                     else:
                         pg.click(a.x, a.y)
                     self._note(f"LEFT_CLICK @ ({a.x},{a.y})")
+                elif a.type == ActionType.DOUBLE_CLICK:
+                    self._move_pointer(int(a.x or 0), int(a.y or 0))
+                    if self._uinput is not None:
+                        self._uinput_click(self._e.BTN_LEFT)
+                        time.sleep(0.04)
+                        self._uinput_click(self._e.BTN_LEFT)
+                    elif self._ydotool:
+                        self._ydotool_run(["click", "--delay", "40", "1"])
+                        self._ydotool_run(["click", "--delay", "0", "1"])
+                    else:
+                        pg.doubleClick(a.x, a.y)
+                    self._note(f"DOUBLE_CLICK @ ({a.x},{a.y})")
                 elif a.type == ActionType.MOUSE_DOWN:
                     self._move_pointer(int(a.x or 0), int(a.y or 0))
                     if self._uinput is not None:
@@ -919,18 +931,47 @@ def _text(img, txt, org, scale=0.6, color=(255, 255, 255), thick=1) -> None:
     cv2.putText(img, txt, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
 
 
-def draw_roi(frame: np.ndarray, roi: Tuple[int, int, int, int], out_of_box: bool = False) -> None:
+def _draw_roi_box(
+    frame: np.ndarray,
+    roi: Tuple[int, int, int, int],
+    label: str,
+    color: Tuple[int, int, int],
+    thick: int = 1,
+) -> None:
     x0, y0, x1, y1 = roi
-    color = ORANGE if out_of_box else ROI_COLOR
-    dimmed = (frame * 0.55).astype(np.uint8)
-    dimmed[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
-    frame[:] = dimmed
-    cv2.rectangle(frame, (x0, y0), (x1, y1), color, 2 if out_of_box else 1, cv2.LINE_AA)
-    k = max(18, (x1 - x0) // 12)
+    if x1 <= x0 or y1 <= y0:
+        return
+    cv2.rectangle(frame, (x0, y0), (x1, y1), color, thick, cv2.LINE_AA)
+    k = max(14, (x1 - x0) // 12)
     for cx, cy, dx, dy in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
         cv2.line(frame, (cx, cy), (cx + dx * k, cy), color, 3, cv2.LINE_AA)
         cv2.line(frame, (cx, cy), (cx, cy + dy * k), color, 3, cv2.LINE_AA)
-    _text(frame, "ACTIVE TRACKPAD", (x0 + 8, y1 - 10), 0.5, color)
+    _text(frame, label, (x0 + 8, y1 - 10), 0.5, color)
+
+
+def draw_roi(
+    frame: np.ndarray,
+    roi: Tuple[int, int, int, int],
+    out_of_box: bool = False,
+    left_roi: Optional[Tuple[int, int, int, int]] = None,
+) -> None:
+    """Dim outside the trackpad(s). Dual mode draws LEFT + RIGHT fixed pads."""
+    dimmed = (frame * 0.55).astype(np.uint8)
+    pads: List[Tuple[int, int, int, int]] = []
+    if left_roi is not None and left_roi[2] > left_roi[0] and left_roi[3] > left_roi[1]:
+        pads.append(left_roi)
+    if roi[2] > roi[0] and roi[3] > roi[1]:
+        pads.append(roi)
+    for x0, y0, x1, y1 in pads:
+        dimmed[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
+    frame[:] = dimmed
+    if left_roi is not None and left_roi[2] > left_roi[0]:
+        _draw_roi_box(frame, left_roi, "LEFT TRACKPAD", (120, 200, 255), 1)
+        right_color = ORANGE if out_of_box else ROI_COLOR
+        _draw_roi_box(frame, roi, "RIGHT TRACKPAD", right_color, 2 if out_of_box else 1)
+    else:
+        color = ORANGE if out_of_box else ROI_COLOR
+        _draw_roi_box(frame, roi, "ACTIVE TRACKPAD", color, 2 if out_of_box else 1)
 
 
 def draw_skeleton(frame: np.ndarray, lm_px: np.ndarray, fingers: Optional[Tuple[bool, ...]]) -> None:
@@ -987,7 +1028,8 @@ def render_frame(
     action_log: Optional[List[str]] = None,
 ) -> np.ndarray:
     out_of_box = out.state == FSMState.OUT_OF_BOX
-    draw_roi(frame, out.roi_px, out_of_box)
+    left_roi = out.left_roi_px if out.left_roi_px != (0, 0, 0, 0) else None
+    draw_roi(frame, out.roi_px, out_of_box, left_roi=left_roi)
     drawn = False
     if assigned is not None:
         for tag, hand in (("L", assigned.left), ("R", assigned.right)):
@@ -1025,42 +1067,74 @@ def render_frame(
 # =========================================================================== #
 CSS = """
 <style>
-.block-container {padding-top: 1.6rem; padding-bottom: 1rem;}
-.am-title {font-size: 1.9rem; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 0;}
-.am-sub {color: #94a3b8; margin-top: 0.1rem; margin-bottom: 1rem; font-size: 0.95rem;}
-.am-card {background: linear-gradient(145deg, #111827, #0b1220); border: 1px solid #1f2a3c;
-          border-radius: 14px; padding: 14px 16px; margin-bottom: 12px; color: #e5e7eb;}
-.am-card h4 {margin: 0 0 10px 0; font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: #94a3b8;}
+/* Calm, flat chrome — camera stays the visual center */
+.am-title {
+  font-size: 1.55rem; font-weight: 600; letter-spacing: -0.01em;
+  color: #1A1D23; margin: 0 0 0.15rem 0; line-height: 1.25;
+}
+.am-sub {
+  color: #5B6573; margin: 0 0 1.1rem 0; font-size: 0.92rem; line-height: 1.4;
+}
+.am-card {
+  background: #FFFFFF; border: 1px solid #D8DEE6; border-radius: 6px;
+  padding: 12px 14px; margin-bottom: 10px; color: #1A1D23;
+}
+.am-card h4 {
+  margin: 0 0 8px 0; font-size: 0.72rem; letter-spacing: 0.06em;
+  text-transform: uppercase; color: #5B6573; font-weight: 600;
+}
 .am-metric {display: flex; justify-content: space-between; align-items: flex-end; gap: 10px;}
-.am-state {font-size: 1.55rem; font-weight: 800; line-height: 1.1;}
-.am-fps {font-size: 1.55rem; font-weight: 700; font-variant-numeric: tabular-nums;}
-.am-label {font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em;}
-.am-row {display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed #1f2a3c; font-size: 0.9rem;}
-.am-row:last-child {border-bottom: none;}
-.am-val {font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc;}
-.am-bar {height: 6px; background: #1f2a3c; border-radius: 4px; margin: 2px 0 6px 0; position: relative; overflow: hidden;}
-.am-bar > span {position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px;}
-.am-chips {display: flex; gap: 6px; margin-top: 8px;}
-.am-chip {flex: 1; text-align: center; font-size: 0.72rem; padding: 4px 0; border-radius: 6px; font-weight: 700;}
-.am-on {background: #064e3b; color: #6ee7b7;} .am-off {background: #1f2937; color: #6b7280;}
-.am-g {display: grid; grid-template-columns: 34px 1fr; gap: 6px 10px; align-items: start; font-size: 0.88rem;}
-.am-g .n {background: #1e293b; color: #f0abfc; border-radius: 8px; text-align: center; font-weight: 800; padding: 3px 0;}
-.am-g .a {color: #cbd5e1;} .am-g b {color: #f8fafc;}
-.am-foot {color: #64748b; font-size: 0.75rem; margin-top: 6px;}
+.am-state {font-size: 1.25rem; font-weight: 600; line-height: 1.15;}
+.am-fps {font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #1A1D23;}
+.am-label {font-size: 0.7rem; color: #5B6573; text-transform: uppercase; letter-spacing: 0.05em;}
+.am-row {
+  display: flex; justify-content: space-between; padding: 5px 0;
+  border-bottom: 1px solid #EEF1F5; font-size: 0.88rem; color: #1A1D23;
+}
+.am-row:last-of-type {border-bottom: none;}
+.am-val {font-family: 'IBM Plex Mono', ui-monospace, monospace; color: #1A1D23; font-size: 0.84rem;}
+.am-bar {
+  height: 4px; background: #EEF1F5; border-radius: 2px;
+  margin: 2px 0 6px 0; position: relative; overflow: hidden;
+}
+.am-bar > span {position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px;}
+.am-chips {display: flex; gap: 4px; margin-top: 6px;}
+.am-chip {
+  flex: 1; text-align: center; font-size: 0.7rem; padding: 3px 0;
+  border-radius: 4px; font-weight: 600; border: 1px solid #D8DEE6;
+}
+.am-on {background: #E8F3F1; color: #0F766E; border-color: #B7D9D3;}
+.am-off {background: #F7F8FA; color: #8B95A5; border-color: #E4E9F0;}
+.am-g {
+  display: grid; grid-template-columns: 28px 1fr; gap: 4px 10px;
+  align-items: start; font-size: 0.86rem;
+}
+.am-g .n {
+  background: #EEF1F5; color: #1D4E89; border-radius: 4px;
+  text-align: center; font-weight: 600; padding: 2px 0; font-size: 0.75rem;
+}
+.am-g .a {color: #5B6573; line-height: 1.35;}
+.am-g b {color: #1A1D23; font-weight: 600;}
+.am-foot {color: #5B6573; font-size: 0.75rem; margin-top: 8px; line-height: 1.4;}
+/* Soft frame around the camera image without wrapping widgets in HTML */
+div[data-testid="stImage"] img {
+  border: 1px solid #D8DEE6; border-radius: 6px; background: #FFFFFF;
+}
 </style>
 """
 
 GESTURE_GUIDE = """
 <div class="am-g">
   <div class="n">R</div><div class="a"><b>Right · open hand</b><br>Move the cursor</div>
-  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Left click</div>
+  <div class="n">R</div><div class="a"><b>Right · thumb + index quick pinch</b><br>Left click; two quick pinches = double-click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + index pinch held ~2.5 s</b><br>Then move to select text or drag; open the hand to drop</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + middle pinch</b><br>Right click</div>
   <div class="n">R</div><div class="a"><b>Right · thumb + ring pinch</b><br>Middle click</div>
   <div class="n">R</div><div class="a"><b>Right · peace (index + middle up)</b><br>Scroll mode — raise hand to scroll up, lower hand to scroll down</div>
   <div class="n">R</div><div class="a"><b>Right · closed fist</b><br>Pause</div>
+  <div class="n">L</div><div class="a"><b>Left · closed fist held ~1 s</b><br>Minimize the focused window (Super+H)</div>
   <div class="n">L</div><div class="a"><b>Left · OK / circle then move left/right</b><br>Super opens Overview; swipe to change GNOME workspaces</div>
-  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, flick index</b><br>Switch tabs in the focused app (Ctrl+Tab)</div>
+  <div class="n">L</div><div class="a"><b>Left · thumb + middle pinch, index up, flick</b><br>Tabs: flick index left → Ctrl+Tab (next); right → Ctrl+Shift+Tab (prev)</div>
   <div class="n">L</div><div class="a"><b>Left · open hand, move left/right</b><br>Switch applications (Cursor, browser, …)</div>
   <div class="n">L</div><div class="a"><b>Left · peace sign</b><br>Unlock / lock volume slider (lock rolls volume back)</div>
   <div class="n">L</div><div class="a"><b>Left · shaka</b><br>Lock all hand controls</div>
@@ -1092,13 +1166,13 @@ def show_image(placeholder, jpeg: bytes) -> None:
 
 
 def metric_card(state: FSMState, fps: float) -> str:
-    col = STATE_HEX.get(state, "#fff")
+    col = STATE_HEX.get(state, "#1A1D23")
     return f"""
-<div class="am-card" style="border-left: 4px solid {col};">
-  <h4>Live Status</h4>
+<div class="am-card" style="border-left: 3px solid {col};">
+  <h4>Status</h4>
   <div class="am-metric">
-    <div><div class="am-label">FSM State</div><div class="am-state" style="color:{col}">{state.value}</div></div>
-    <div style="text-align:right"><div class="am-label">Live FPS</div><div class="am-fps">{fps:.1f}</div></div>
+    <div><div class="am-label">State</div><div class="am-state" style="color:{col}">{state.value}</div></div>
+    <div style="text-align:right"><div class="am-label">FPS</div><div class="am-fps">{fps:.1f}</div></div>
   </div>
 </div>"""
 
@@ -1108,10 +1182,10 @@ def _bar(value: Optional[float], threshold: float, vmax: float = 1.5) -> str:
         return '<div class="am-bar"></div>'
     pct = max(0.0, min(value / vmax, 1.0)) * 100
     tpct = threshold / vmax * 100
-    col = "#ff4d4d" if value < threshold else ("#ffbf00" if value < threshold * 1.25 else "#ff3df5")
+    col = "#B91C1C" if value < threshold else ("#A16207" if value < threshold * 1.25 else "#1D4E89")
     return (
         f'<div class="am-bar"><span style="width:{pct:.1f}%;background:{col}"></span>'
-        f'<span style="left:{tpct:.1f}%;width:2px;background:#e5e7eb"></span></div>'
+        f'<span style="left:{tpct:.1f}%;width:2px;background:#8B95A5"></span></div>'
     )
 
 
@@ -1124,25 +1198,26 @@ def telemetry_card(out: GestureOutput, cfg: GestureConfig, screen: Tuple[int, in
         f'<div class="am-chip {"am-on" if (f and f.fingers[i]) else "am-off"}">{name[0]}</div>'
         for i, name in enumerate(FINGER_NAMES)
     )
-    scroll = f'<div class="am-row"><span>Scroll Rate</span><span class="am-val">{out.scroll_rate:+.1f} ticks/s</span></div>' if out.state == FSMState.SCROLLING else ""
+    scroll = f'<div class="am-row"><span>Scroll rate</span><span class="am-val">{out.scroll_rate:+.1f} ticks/s</span></div>' if out.state == FSMState.SCROLLING else ""
     err = (
-        f'<div class="am-foot" style="color:#f87171">OS call errors: {os_ctl.error_count} · {os_ctl.last_error}</div>'
+        f'<div class="am-foot" style="color:#B91C1C">OS call errors: {os_ctl.error_count} · {os_ctl.last_error}</div>'
         if os_ctl.last_error
         else ""
     )
+    in_box_col = "#0F766E" if out.in_box else "#C2410C"
     return f"""
 <div class="am-card">
-  <h4>Biomechanical Telemetry</h4>
-  <div class="am-row"><span>Depth Reference Palm Scale</span><span class="am-val">{palm}</span></div>
-  <div class="am-row"><span>Norm. Index–Thumb Pinch</span><span class="am-val">{pi}</span></div>
+  <h4>Telemetry</h4>
+  <div class="am-row"><span>Palm scale</span><span class="am-val">{palm}</span></div>
+  <div class="am-row"><span>Index–thumb pinch</span><span class="am-val">{pi}</span></div>
   {_bar(f.pinch_index if f else None, cfg.pinch_threshold)}
-  <div class="am-row"><span>Norm. Middle–Thumb Pinch</span><span class="am-val">{pm}</span></div>
+  <div class="am-row"><span>Middle–thumb pinch</span><span class="am-val">{pm}</span></div>
   {_bar(f.pinch_middle if f else None, cfg.pinch_threshold)}
-  <div class="am-row"><span>Hand in Trackpad Box</span><span class="am-val" style="color:{'#34d399' if out.in_box else '#fb923c'}">{'YES' if out.in_box else ('NO' if out.state != FSMState.NO_HAND else '—')}</span></div>
-  <div class="am-row"><span>Mapped Screen (X, Y)</span><span class="am-val">({out.cursor[0]:4d}, {out.cursor[1]:4d})</span></div>
-  <div class="am-row"><span>Screen Resolution</span><span class="am-val">{screen[0]} × {screen[1]}</span></div>
+  <div class="am-row"><span>In right trackpad</span><span class="am-val" style="color:{in_box_col}">{'YES' if out.in_box else ('NO' if out.state != FSMState.NO_HAND else '—')}</span></div>
+  <div class="am-row"><span>Screen cursor</span><span class="am-val">({out.cursor[0]:4d}, {out.cursor[1]:4d})</span></div>
+  <div class="am-row"><span>Resolution</span><span class="am-val">{screen[0]} × {screen[1]}</span></div>
   {scroll}
-  <div class="am-label" style="margin-top:8px">Finger States (T I M R P)</div>
+  <div class="am-label" style="margin-top:8px">Fingers (T I M R P)</div>
   <div class="am-chips">{chips}</div>
   <div class="am-foot">Tracker: {backend} · Scroll: {os_ctl.scroll_backend}</div>
   {err}
@@ -1194,7 +1269,12 @@ def get_state(key, factory):
 # Main app
 # =========================================================================== #
 def main() -> None:
-    st.set_page_config(page_title="Air Mouse · Gesture HCI", page_icon="🖐️", layout="wide")
+    st.set_page_config(
+        page_title="Gesture OS Control",
+        page_icon=":material/back_hand:",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
     st.markdown(CSS, unsafe_allow_html=True)
 
     os_ctl: OSController = get_state("os_ctl", OSController)
@@ -1232,13 +1312,13 @@ def main() -> None:
 
     # ------------------------------------------------------------- sidebar
     with st.sidebar:
-        st.markdown("## 🖐️ Controls")
-        run_camera = st.toggle("Start / Stop Camera", value=True)
-        os_enabled = st.toggle("Enable Live OS Cursor Control", key="os_enabled")
+        st.header("Controls")
+        run_camera = st.toggle("Camera", value=True, help="Start or stop the live preview.")
+        os_enabled = st.toggle("Enable OS cursor", key="os_enabled")
         mic_ph = st.empty()
         live_ph = st.empty()
         mic_ph.info(mic_banner(voice))
-        live_ph.warning("⏸️ OS control paused until you say wake or turn the switch on.")
+        live_ph.warning("OS control paused — say wake or turn Enable OS cursor on.")
 
         if not os_ctl.available:
             st.error(
@@ -1246,12 +1326,12 @@ def main() -> None:
                 f"`{os_ctl.import_error}`"
             )
 
-        st.markdown("### Arming")
+        st.subheader("Arming")
         if not gate.state.armed:
-            st.warning("DISARMED — turn on **Enable Live OS Cursor Control** (or Arm) or nothing is sent to the mouse.")
+            st.warning("Disarmed — enable OS cursor or press Arm before anything is sent.")
         st.caption(
             "Say **wake** / **wake up buddy** to arm, **sleep** / **sleep time buddy** to disarm. "
-            "The mic stays quiet until you speak. Right hand = mouse; left hand = system."
+            "Mic is quiet until you speak. Right hand = mouse; left hand = system."
         )
         arm_col, disarm_col = st.columns(2)
 
@@ -1261,8 +1341,8 @@ def main() -> None:
         def _on_disarm() -> None:
             st.session_state["os_enabled"] = False
 
-        arm_col.button("Arm controls", on_click=_on_arm)
-        disarm_col.button("Disarm controls", on_click=_on_disarm)
+        arm_col.button("Arm", on_click=_on_arm, width="stretch", type="primary")
+        disarm_col.button("Disarm", on_click=_on_disarm, width="stretch")
         st.caption("State: **ARMED**" if gate.state.armed else "State: **DISARMED**")
         if voice.last_error:
             st.warning(voice.last_error)
@@ -1274,23 +1354,26 @@ def main() -> None:
             except FileNotFoundError:
                 st.write("No log yet — restart the app after this update.")
 
-        st.markdown("### Tuning")
-        margin = st.slider("Active Trackpad Margin (%)", 10, 45, 32, 1)
-        st.caption("Higher margin = smaller box that follows your hand.")
-        min_cutoff = st.slider("1€ Min Cutoff (Jitter Suppression)", 0.1, 3.0, 0.8, 0.05)
-        beta = st.slider("1€ Beta (High-Speed Responsiveness)", 0.0, 0.10, 0.020, 0.001, format="%.3f")
-        pinch_thr = st.slider("Normalized Pinch Threshold", 0.15, 0.45, 0.26, 0.01)
-        scroll_sens = st.slider("Scroll Sensitivity", 5, 40, 18, 1)
+        st.subheader("Tuning")
+        margin = st.slider("Trackpad margin (%)", 10, 40, 28, 1)
+        st.caption(
+            "Two hand-sticky pads: RIGHT follows your right palm (mouse), "
+            "LEFT follows your left palm (system). Higher margin = smaller pads."
+        )
+        with st.expander("Filter and gesture thresholds"):
+            min_cutoff = st.slider("1€ min cutoff", 0.1, 3.0, 0.8, 0.05)
+            beta = st.slider("1€ beta", 0.0, 0.10, 0.020, 0.001, format="%.3f")
+            pinch_thr = st.slider("Pinch threshold", 0.15, 0.45, 0.26, 0.01)
+            scroll_sens = st.slider("Scroll sensitivity", 5, 40, 18, 1)
+            reset = st.button("Reset filters", width="stretch")
 
-        reset = st.button("Reset Calibration & Filter State")
-
-        st.markdown("### Feedback in other apps")
-        sound_on = st.toggle("Sound when hand leaves the box / is lost", value=True)
-        hud_on = st.toggle("Floating mini HUD (always on top)", value=True)
+        st.subheader("Feedback")
+        sound_on = st.toggle("Sound on leave / lost hand", value=True)
+        hud_on = st.toggle("Floating mini HUD", value=True)
         if hud_on and hud.error:
-            st.caption(f"⚠️ Mini HUD could not start: {hud.error}")
+            st.caption(f"Mini HUD could not start: {hud.error}")
 
-        st.markdown("### Camera source")
+        st.subheader("Camera source")
         cam_mode = st.segmented_control(
             "Camera source",
             options=["Laptop webcam", "Phone URL", "Device path"],
@@ -1367,7 +1450,7 @@ def main() -> None:
     gesture_engine.screen_size = os_ctl.screen_size
     engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="hand",
+        roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
@@ -1376,7 +1459,7 @@ def main() -> None:
     )
     gesture_engine.update_config(
         roi_margin=margin / 100.0,
-        roi_placement="hand",
+        roi_placement="dual",
         hold_time=2.5,
         min_cutoff=float(min_cutoff),
         beta=float(beta),
@@ -1390,19 +1473,19 @@ def main() -> None:
         st.toast("1€ filters, cursor glide and FSM reset.")
 
     # ---------------------------------------------------------- main stage
-    st.markdown('<div class="am-title">Air Mouse · Gesture HCI</div>', unsafe_allow_html=True)
+    st.markdown('<div class="am-title">Gesture OS Control</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="am-sub">MediaPipe Hands (2) → role assigner → two-hand poses + ROI map → control gate → OS</div>',
+        '<div class="am-sub">Laptop webcam by default. Arm to send cursor and system actions.</div>',
         unsafe_allow_html=True,
     )
-    col_feed, col_side = st.columns([2.3, 1], gap="medium")
+    col_feed, col_side = st.columns([2.6, 1], gap="large")
     with col_feed:
         frame_ph = st.empty()
         status_ph = st.empty()
         gate_ph = st.empty()
     gate_state = gate.state
     gate_ph.caption(
-        "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
+        "Voice: {voice} · Launcher: {launcher} · Lock: {lock} · Volume: {volume} · Pointer: {pointer}".format(
             voice="ARMED" if gate_state.armed else "DISARMED",
             launcher="ON" if gate_state.launcher_mode else "OFF",
             lock="ON" if gate_state.controls_locked else "OFF",
@@ -1413,7 +1496,7 @@ def main() -> None:
     with col_side:
         metric_ph = st.empty()
         tele_ph = st.empty()
-        with st.expander("✋ Gesture Cheat-Sheet", expanded=True):
+        with st.expander("Gesture reference", expanded=False):
             st.markdown(GESTURE_GUIDE, unsafe_allow_html=True)
 
     idle_out = GestureOutput(state=FSMState.NO_HAND, cursor=engine.cursor)
@@ -1423,7 +1506,7 @@ def main() -> None:
         voice.stop()
         release_camera()
         hud.stop()
-        frame_ph.info("📷 Camera is stopped. Toggle **Start / Stop Camera** in the sidebar to begin.")
+        frame_ph.info("Camera is stopped. Turn **Camera** on in the sidebar to begin.")
         tele_ph.markdown(telemetry_card(idle_out, engine.config, os_ctl.screen_size, os_ctl, "—"), unsafe_allow_html=True)
         return
 
@@ -1499,109 +1582,119 @@ def main() -> None:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
             now = time.perf_counter()
-            apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
-
-            observations = tracker.process(rgb, (w, h))
-            assigned = role_assigner.assign(observations, (w, h))
-            frame_out = gesture_engine.process(
-                assigned,
-                now,
-                pointer_owner=gate.state.pointer_owner,
-                frame_size=(w, h),
-                volume_unlocked=gate.state.volume_unlocked,
-            )
-            mouse_actions, system_actions, gate_state = gate.route(frame_out)
-            os_ctl.execute(mouse_actions)
-            if not mouse_actions:
-                now_m = time.monotonic()
-                if now_m - os_ctl._last_skip_log > 2.0:
-                    os_ctl._last_skip_log = now_m
-                    why = frame_out.debug_state.get("right_pose", "-")
-                    if assigned.right is None:
-                        why = "no-right-hand"
-                    elif gate_state.controls_locked:
-                        why = "controls-locked"
-                    elif not gate_state.armed:
-                        why = "disarmed"
-                    os_ctl._note(f"no MOVE ({why})")
             try:
-                system_router.adopt_volume_baseline(gate_state.volume_baseline)
-                system_router.execute(system_actions)
-                for sa in system_actions:
-                    os_ctl._note(f"SYSTEM {sa.type.value}" + (f"={sa.value:.0f}" if sa.value is not None else ""))
+                apply_voice_commands(voice, gate, os_ctl, system_router, gesture_engine)
+
+                observations = tracker.process(rgb, (w, h))
+                assigned = role_assigner.assign(observations, (w, h))
+                frame_out = gesture_engine.process(
+                    assigned,
+                    now,
+                    pointer_owner=gate.state.pointer_owner,
+                    frame_size=(w, h),
+                    volume_unlocked=gate.state.volume_unlocked,
+                )
+                mouse_actions, system_actions, gate_state = gate.route(frame_out)
+                os_ctl.execute(mouse_actions)
+                if not mouse_actions:
+                    now_m = time.monotonic()
+                    if now_m - os_ctl._last_skip_log > 2.0:
+                        os_ctl._last_skip_log = now_m
+                        why = frame_out.debug_state.get("right_pose", "-")
+                        if assigned.right is None:
+                            why = "no-right-hand"
+                        elif gate_state.controls_locked:
+                            why = "controls-locked"
+                        elif not gate_state.armed:
+                            why = "disarmed"
+                        os_ctl._note(f"no MOVE ({why})")
+                try:
+                    system_router.adopt_volume_baseline(gate_state.volume_baseline)
+                    system_router.execute(system_actions)
+                    for sa in system_actions:
+                        os_ctl._note(
+                            f"SYSTEM {sa.type.value}"
+                            + (f"={sa.value:.0f}" if sa.value is not None else "")
+                        )
+                except Exception as exc:
+                    os_ctl._record(exc)
+                if system_router.volume_baseline is not None:
+                    gate.state.volume_baseline = system_router.volume_baseline
+
+                if gate_state.pointer_owner == "left":
+                    pointer = assigned.left
+                else:
+                    pointer = assigned.right or assigned.left
+                lm_px = pointer.landmarks_px if pointer is not None else None
+                out = frame_out.to_overlay()
+                sounds.handle(out.events)
+
+                dt = now - t_prev
+                t_prev = now
+                if dt > 0:
+                    inst = 1.0 / dt
+                    fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
+                st.session_state["fps"] = fps
+
+                if frame_i % PREVIEW_EVERY_N_FRAMES == 0:
+                    view = render_frame(
+                        frame,
+                        out,
+                        lm_px,
+                        fps,
+                        os_ctl.live,
+                        assigned=assigned,
+                        armed=gate_state.armed,
+                        action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
+                    )
+                    ok_enc, jpeg = cv2.imencode(
+                        ".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY]
+                    )
+                    if ok_enc:
+                        show_image(frame_ph, jpeg.tobytes())
+                    if hud_on and hud.running:
+                        hud.send(hud_frame(view, out))
+
+                if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
+                    mic_ph.info(mic_banner(voice))
+                    if os_ctl.enabled:
+                        live_ph.success("OS cursor is live.")
+                    else:
+                        live_ph.warning("OS control paused — say wake or turn Enable OS cursor on.")
+                    metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
+                    tele_ph.markdown(
+                        telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
+                        unsafe_allow_html=True,
+                    )
+                    gate_ph.caption(
+                        "Voice: {voice} · Launcher: {launcher} · Lock: {lock} · Volume: {volume} · Pointer: {pointer}".format(
+                            voice="ARMED" if gate_state.armed else "DISARMED",
+                            launcher="ON" if gate_state.launcher_mode else "OFF",
+                            lock="ON" if gate_state.controls_locked else "OFF",
+                            volume="ON" if gate_state.volume_unlocked else "OFF",
+                            pointer=gate_state.pointer_owner,
+                        )
+                    )
+                    if out.state == FSMState.NO_HAND:
+                        status_ph.caption("No hand detected — raise a hand in view.")
+                    elif out.state == FSMState.OUT_OF_BOX:
+                        status_ph.caption("Right hand cut off / out of track — cursor frozen.")
+                    else:
+                        poses = frame_out.debug_state
+                        roles = []
+                        if assigned.left is not None:
+                            roles.append("left")
+                        if assigned.right is not None:
+                            roles.append("right")
+                        status_ph.caption(
+                            f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
+                        )
             except Exception as exc:
+                # Keep the camera loop alive: MediaPipe / gesture glitches must not
+                # tear down Streamlit (which feels like the app "suddenly closed").
                 os_ctl._record(exc)
-            if system_router.volume_baseline is not None:
-                gate.state.volume_baseline = system_router.volume_baseline
-
-            if gate_state.pointer_owner == "left":
-                pointer = assigned.left
-            else:
-                pointer = assigned.right or assigned.left
-            lm_px = pointer.landmarks_px if pointer is not None else None
-            out = frame_out.to_overlay()
-            sounds.handle(out.events)
-
-            dt = now - t_prev
-            t_prev = now
-            if dt > 0:
-                inst = 1.0 / dt
-                fps = inst if fps <= 0 else 0.9 * fps + 0.1 * inst
-            st.session_state["fps"] = fps
-
-            if frame_i % PREVIEW_EVERY_N_FRAMES == 0:
-                view = render_frame(
-                    frame,
-                    out,
-                    lm_px,
-                    fps,
-                    os_ctl.live,
-                    assigned=assigned,
-                    armed=gate_state.armed,
-                    action_log=[f"MIC {voice.status}"] + list(os_ctl.recent_actions),
-                )
-                ok_enc, jpeg = cv2.imencode(
-                    ".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_JPEG_QUALITY]
-                )
-                if ok_enc:
-                    show_image(frame_ph, jpeg.tobytes())
-                if hud_on and hud.running:
-                    hud.send(hud_frame(view, out))
-
-            if frame_i % TELEMETRY_EVERY_N_FRAMES == 0:
-                mic_ph.info(mic_banner(voice))
-                if os_ctl.enabled:
-                    live_ph.success("🟢 OS cursor control is LIVE (wake or switch)")
-                else:
-                    live_ph.warning("⏸️ OS control paused — say wake or turn the switch on.")
-                metric_ph.markdown(metric_card(out.state, fps), unsafe_allow_html=True)
-                tele_ph.markdown(
-                    telemetry_card(out, engine.config, os_ctl.screen_size, os_ctl, tracker.backend),
-                    unsafe_allow_html=True,
-                )
-                gate_ph.caption(
-                    "Voice: {voice} | Launcher: {launcher} | Controls Lock: {lock} | Volume Unlock: {volume} | Pointer: {pointer}".format(
-                        voice="ARMED" if gate_state.armed else "DISARMED",
-                        launcher="ON" if gate_state.launcher_mode else "OFF",
-                        lock="ON" if gate_state.controls_locked else "OFF",
-                        volume="ON" if gate_state.volume_unlocked else "OFF",
-                        pointer=gate_state.pointer_owner,
-                    )
-                )
-                if out.state == FSMState.NO_HAND:
-                    status_ph.caption("No hand detected — raise one hand inside the Active Trackpad box.")
-                elif out.state == FSMState.OUT_OF_BOX:
-                    status_ph.caption("Hand is outside the Active Trackpad box — cursor frozen until you come back.")
-                else:
-                    poses = frame_out.debug_state
-                    roles = []
-                    if assigned.left is not None:
-                        roles.append("left")
-                    if assigned.right is not None:
-                        roles.append("right")
-                    status_ph.caption(
-                        f"Roles {roles or ['none']} · pointer {frame_out.pointer_owner} · {poses} · cursor {out.cursor} · tip {out.tip_px}"
-                    )
+                status_ph.error(f"Frame error (continuing): {exc}")
+                time.sleep(0.05)
             frame_i += 1
     finally:
         # Runs on Streamlit reruns/stops too: drop any held button.
