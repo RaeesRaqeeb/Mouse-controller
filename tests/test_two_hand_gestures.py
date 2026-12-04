@@ -420,6 +420,33 @@ def test_workspace_flick_right_is_tab_prev_left_is_next():
     assert [a.type for a in nxt.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
 
 
+def test_workspace_flick_rebound_does_not_fire_opposite_tab():
+    """After next (down), returning the index up must not fire previous."""
+    engine = TwoHandGestureEngine(SCREEN)
+    rest = _pose_obs("left", "workspace", center=(400.0, 360.0))
+    down = _pose_obs("left", "workspace", center=(400.0, 480.0))
+    engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    nxt = engine.process(AssignedHands(left=down, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in nxt.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+    rebound = engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.40, frame_size=FRAME)
+    assert rebound.system_actions == []
+    # Same-direction again after rebound should still advance (continuous next).
+    again = engine.process(AssignedHands(left=down, right=None, rejected=[]), 0.65, frame_size=FRAME)
+    assert [a.type for a in again.system_actions] == [SystemActionType.WORKSPACE_SWITCH]
+
+
+def test_workspace_flick_rebound_ignores_opposite_after_prev():
+    """After previous (up), returning down must not fire next."""
+    engine = TwoHandGestureEngine(SCREEN)
+    rest = _pose_obs("left", "workspace", center=(400.0, 400.0))
+    up = _pose_obs("left", "workspace", center=(400.0, 280.0))
+    engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.0, frame_size=FRAME)
+    prev = engine.process(AssignedHands(left=up, right=None, rejected=[]), 0.25, frame_size=FRAME)
+    assert [a.type for a in prev.system_actions] == [SystemActionType.TAB_PREV]
+    rebound = engine.process(AssignedHands(left=rest, right=None, rejected=[]), 0.40, frame_size=FRAME)
+    assert rebound.system_actions == []
+
+
 def test_left_hand_never_moves_the_cursor():
     engine = TwoHandGestureEngine(screen_size=SCREEN)
     left = _pose_obs("left", "open", center=(400.0, 360.0))

@@ -128,6 +128,7 @@ def indexes_form_x(left_lm: np.ndarray, right_lm: np.ndarray) -> bool:
 _DISCRETE_COOLDOWN_S = 0.60
 _CLOSE_X_HOLD_S = 0.35
 _CLOSE_X_COOLDOWN_S = 1.0
+_TAB_REBOUND_S = 0.45
 _FIST_MINIMIZE_HOLD_S = 1.0
 _POINTER_FREEZE_POSES = frozenset(
     {"right_click", "middle_click", "scroll", "scroll_up", "scroll_down"}
@@ -160,6 +161,8 @@ class TwoHandGestureEngine:
         self._middle_click_held = False
         self._tab_anchor_x: float | None = None
         self._tab_anchor_y: float | None = None
+        self._tab_last_dir: tuple[float, float] | None = None
+        self._tab_last_t: float = -1e9
         self._app_switch_open = False
         self._fist_t0: float | None = None
         self._fist_fired = False
@@ -369,18 +372,37 @@ class TwoHandGestureEngine:
             if prev != "workspace":
                 self._tab_anchor_x = index_x
                 self._tab_anchor_y = index_y
+                self._tab_last_dir = None
             elif self._tab_anchor_x is not None and self._tab_anchor_y is not None:
                 dx = index_x - self._tab_anchor_x
                 dy = index_y - self._tab_anchor_y
                 step = max(28.0, 0.35 * feat.palm_scale)
-                if max(abs(dx), abs(dy)) >= step and self._edge_discrete("tab_step", timestamp, 0.18):
+                if max(abs(dx), abs(dy)) >= step:
                     if abs(dx) >= abs(dy):
                         kind = SystemActionType.TAB_PREV if dx > 0 else SystemActionType.WORKSPACE_SWITCH
+                        primary = (1.0 if dx > 0 else -1.0, 0.0)
                     else:
                         kind = SystemActionType.TAB_PREV if dy < 0 else SystemActionType.WORKSPACE_SWITCH
-                    actions.append(SystemAction(kind))
-                    self._tab_anchor_x = index_x
-                    self._tab_anchor_y = index_y
+                        primary = (0.0, -1.0 if dy < 0 else 1.0)
+                    # Absorb return-to-rest: opposite of the last fire within a short window
+                    # must not bounce Ctrl+Tab ↔ Ctrl+Shift+Tab.
+                    rebound = False
+                    if (
+                        self._tab_last_dir is not None
+                        and (timestamp - self._tab_last_t) < _TAB_REBOUND_S
+                    ):
+                        lx, ly = self._tab_last_dir
+                        if (lx != 0.0 and primary[0] == -lx) or (ly != 0.0 and primary[1] == -ly):
+                            rebound = True
+                    if rebound:
+                        self._tab_anchor_x = index_x
+                        self._tab_anchor_y = index_y
+                    elif self._edge_discrete("tab_step", timestamp, 0.18):
+                        actions.append(SystemAction(kind))
+                        self._tab_anchor_x = index_x
+                        self._tab_anchor_y = index_y
+                        self._tab_last_dir = primary
+                        self._tab_last_t = timestamp
             return ended + actions, debug, feat
         if pose == "volume_set":
             palm_x, _ = self._palm_anchor(assigned.left.landmarks_px)
