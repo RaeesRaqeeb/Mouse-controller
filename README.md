@@ -152,6 +152,27 @@ pinch only arms after the fingers have been clearly apart.
 - `_debug_force_*` remain test-only overrides. Live frames classify poses from palm-normalised landmarks (`extract_features` / `FingerStateDetector`) with pinch hysteresis and discrete-gesture cooldowns.
 - Linux system actions need X11 (`xdotool`) and PulseAudio (`pactl`). Missing tools are logged, not raised into the UI. Shaka lock is sticky until Disarm.
 
+## Performance / Rust port
+
+This repo is the **Python + MediaPipe / Streamlit** lab. A production-oriented rewrite lives in **[gesture-os-control-rs](https://github.com/RaeesRaqeeb/gesture-os-control-rs)** (headless daemon, Vosk wake/sleep, Wayland `uinput`, YOLO26 ONNX via ORT).
+
+What actually improved speed vs quality (Precision 5540 / Quadro T2000 measurements):
+
+- Most speed win is **YOLO + smaller input + CUDA ORT**, not “Rust vs Python” as a language.
+- Fine-tuning (**4k+** frames) mainly improved **gesture quality / detect rate**, not FPS.
+- Rust’s role: production plumbing (daemon, voice, Wayland uinput) and **in-process ONNX** without a Python landmarker subprocess.
+
+| Change | What it fixed | Rough effect |
+|--------|---------------|--------------|
+| Rust shell (V4L2, engine, uinput) | Dropped Streamlit/UI; cleaner loop | Small overhead win; gesture math ~0 ms |
+| MediaPipe still via Python worker | Same TFLite CPU path as here | No real FPS gain (~10–15) |
+| YOLO26 + `ort` in-process | No Python IPC | Big when paired with imgsz/EP |
+| imgsz 640 → 416/320 | Less compute | ~6 FPS → ~15–18 FPS (CPU) |
+| Fine-tune 4k+ frames | Better tips/detect | Quality up; FPS ≈ same architecture |
+| CUDA ORT (T2000) | Real GPU EP | ~40 ms CPU → ~12–15 ms GPU (~30 FPS live) |
+
+Python+MediaPipe baseline on this laptop stays in the **~10–15 FPS** landmarker-bound range. For CUDA build/run and offline ORT benches, see the [Rust README](https://github.com/RaeesRaqeeb/gesture-os-control-rs#performance-what-actually-made-it-faster).
+
 ## Technical summary
 
 ```
